@@ -11,7 +11,7 @@ android {
         applicationId = "cc.loc.hussein.notes"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
+        versionCode = 15
         versionName = "1.0.0"
     }
 
