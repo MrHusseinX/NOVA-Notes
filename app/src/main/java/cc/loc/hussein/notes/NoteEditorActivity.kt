@@ -1,12 +1,17 @@
 package cc.loc.hussein.notes
 
 import android.app.Activity
+import android.app.DatePickerDialog
+import android.app.Dialog
+import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,17 +27,23 @@ import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.view.Gravity
 import android.view.MotionEvent
+import android.provider.MediaStore
 import android.view.View
+import android.view.Window
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.DateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.UUID
 
@@ -65,6 +76,9 @@ class NoteEditorActivity : Activity() {
     private lateinit var editorDate: TextView
     private lateinit var linkChips: LinearLayout
     private lateinit var btnPin: Button
+    private lateinit var btnCategory: Button
+    private lateinit var btnReminder: Button
+    private var pendingCameraFile: File? = null
     private lateinit var btnUndo: Button
     private lateinit var btnRedo: Button
 
@@ -113,6 +127,8 @@ class NoteEditorActivity : Activity() {
         editorDate = findViewById(R.id.editorDate)
         linkChips = findViewById(R.id.linkChips)
         btnPin = findViewById(R.id.btnPin)
+        btnCategory = findViewById(R.id.btnCategory)
+        btnReminder = findViewById(R.id.btnReminder)
         btnUndo = findViewById(R.id.btnUndo)
         btnRedo = findViewById(R.id.btnRedo)
 
@@ -154,6 +170,11 @@ class NoteEditorActivity : Activity() {
         findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnAddText).setOnClickListener { addBlock("text") }
         findViewById<Button>(R.id.btnAddCode).setOnClickListener { addBlock("code") }
+        findViewById<Button>(R.id.btnAddImage).setOnClickListener { pickImageSource() }
+        btnCategory.setOnClickListener { pickCategory() }
+        btnReminder.setOnClickListener { pickReminder() }
+        findViewById<Button>(R.id.btnPdf).setOnClickListener { pickPdfAction() }
+        updateMetaChips()
         btnUndo.setOnClickListener { undo() }
         btnRedo.setOnClickListener { redo() }
         btnPin.setOnClickListener {
@@ -220,12 +241,16 @@ class NoteEditorActivity : Activity() {
         }
         val label = TextView(this).apply {
             text = getString(
-                if (type == "code") R.string.code_block else R.string.text_block
+                when (type) {
+                    "code" -> R.string.code_block
+                    "image" -> R.string.image_block
+                    else -> R.string.text_block
+                }
             )
             setTextColor(
                 ContextCompat.getColor(
                     this@NoteEditorActivity,
-                    if (type == "code") R.color.accent else R.color.muted
+                    if (type == "text") R.color.muted else R.color.accent
                 )
             )
             textSize = 12f
@@ -235,7 +260,14 @@ class NoteEditorActivity : Activity() {
         }
         header.addView(label)
 
-        val edit: EditText = if (type == "code") {
+        val edit: EditText = if (type == "image") {
+            // Hidden holder for the image file name; the picture itself is
+            // shown in an ImageView below the header.
+            EditText(this).apply {
+                setText(content)
+                visibility = View.GONE
+            }
+        } else if (type == "code") {
             EditText(this).apply {
                 setText(content)
                 typeface = Typeface.MONOSPACE
@@ -319,6 +351,30 @@ class NoteEditorActivity : Activity() {
         header.addView(deleteBtn)
 
         root.addView(header)
+        if (type == "image") {
+            val imageView = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(240)
+                ).apply { topMargin = dp(8) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = getString(R.string.image_block)
+                try {
+                    val f = NotesStore.imageFile(this@NoteEditorActivity, content)
+                    if (f.exists()) {
+                        setImageBitmap(BitmapFactory.decodeFile(f.absolutePath))
+                    }
+                } catch (e: Exception) {
+                }
+                setOnClickListener {
+                    val intent = Intent(
+                        this@NoteEditorActivity, ImageViewerActivity::class.java
+                    )
+                    intent.putExtra(ImageViewerActivity.EXTRA_IMAGE_NAME, content)
+                    startActivity(intent)
+                }
+            }
+            root.addView(imageView)
+        }
         root.addView(edit)
         blockView = BlockView(type, edit, root, header)
 
@@ -410,7 +466,13 @@ class NoteEditorActivity : Activity() {
 
     private fun deleteBlock(blockView: BlockView) {
         flushSnapshot()
-        if (blockViews.size == 1) {
+        if (blockView.type == "image") {
+            try {
+                NotesStore.imageFile(this, blockView.edit.text.toString()).delete()
+            } catch (e: Exception) {
+            }
+        }
+        if (blockViews.size == 1 && blockView.type != "image") {
             blockView.edit.setText("")
         } else {
             blockViews.remove(blockView)
@@ -429,15 +491,15 @@ class NoteEditorActivity : Activity() {
     /** Current blocks as stored in the note JSON. */
     private fun collectBlocks(): MutableList<NoteBlock> =
         blockViews.map { bv ->
-            if (bv.type == "code") {
-                NoteBlock("code", bv.edit.text.toString())
-            } else {
-                NoteBlock("text", RichText.toHtml(bv.edit.text))
+            when (bv.type) {
+                "code", "image" -> NoteBlock(bv.type, bv.edit.text.toString())
+                else -> NoteBlock("text", RichText.toHtml(bv.edit.text))
             }
         }.toMutableList()
 
     private fun allPlainText(): String =
-        blockViews.joinToString("\n\n") { it.edit.text.toString() }
+        blockViews.filter { it.type != "image" }
+            .joinToString("\n\n") { it.edit.text.toString() }
 
     // ---------- Format bar ----------
 
@@ -919,7 +981,9 @@ class NoteEditorActivity : Activity() {
                 val o = array.getJSONObject(i)
                 blocks.add(
                     NoteBlock(
-                        if (o.optString("type") == "code") "code" else "text",
+                        o.optString("type").let {
+                            if (it == "code" || it == "image") it else "text"
+                        },
                         o.optString("content", "")
                     )
                 )
@@ -973,11 +1037,16 @@ class NoteEditorActivity : Activity() {
         val blocks = collectBlocks()
         val body = allPlainText()
         val html = blocks.joinToString("<br><br>") { block ->
-            if (block.type == "code") {
-                "<pre>" + RichText.escapeHtml(block.content) + "</pre>"
-            } else block.content
+            when (block.type) {
+                "code" -> "<pre>" + RichText.escapeHtml(block.content) + "</pre>"
+                "image" -> "[image]"
+                else -> block.content
+            }
         }
-        if (note == null && title.isBlank() && body.isBlank()) return
+        val hasImage = blocks.any { it.type == "image" }
+        val hasMeta = note?.category?.isNotEmpty() == true ||
+            (note?.reminderAt ?: 0L) > 0L
+        if (note == null && title.isBlank() && body.isBlank() && !hasImage) return
         val current = ensureNote()
         if (current.title != title || current.body != body ||
             current.bodyHtml != html || current.blocks != blocks
@@ -988,7 +1057,8 @@ class NoteEditorActivity : Activity() {
             current.blocks = blocks
             current.updatedAt = System.currentTimeMillis()
         }
-        if (current.title.isBlank() && current.body.isBlank()) {
+        if (current.title.isBlank() && current.body.isBlank() && !hasImage && !hasMeta) {
+            ReminderScheduler.cancel(this, current.id)
             notes.removeAll { it.id == current.id }
             note = null
         }
@@ -1095,6 +1165,8 @@ class NoteEditorActivity : Activity() {
             negativeText = getString(R.string.cancel),
             destructive = true,
             onPositive = {
+                ReminderScheduler.cancel(this, current.id)
+                NotesStore.deleteNoteImages(this, current)
                 notes.removeAll { it.id == current.id }
                 NotesStore.save(this, notes)
                 note = null
@@ -1112,8 +1184,389 @@ class NoteEditorActivity : Activity() {
         }
     }
 
+
+    // ---------- Category / reminder / image / PDF ----------
+
+    private fun updateMetaChips() {
+        val category = note?.category.orEmpty()
+        btnCategory.text = if (category.isEmpty()) {
+            "🏷 " + getString(R.string.category)
+        } else {
+            "🏷 " + Categories.label(this, category)
+        }
+        val reminderAt = note?.reminderAt ?: 0L
+        btnReminder.text = if (reminderAt > System.currentTimeMillis()) {
+            val date = DateFormat.getDateTimeInstance(
+                DateFormat.SHORT, DateFormat.SHORT
+            ).format(Date(reminderAt))
+            "⏰ $date"
+        } else {
+            "⏰ " + getString(R.string.reminder)
+        }
+    }
+
+    private fun pickCategory() {
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        items.add(getString(R.string.category_none) to { setCategory("") })
+        for (preset in Categories.PRESETS) {
+            items.add(Categories.label(this, preset) to { setCategory(preset) })
+        }
+        items.add(getString(R.string.category_custom) to { customCategoryDialog() })
+        ThemedDialog.options(this, getString(R.string.category), items)
+    }
+
+    private fun setCategory(category: String) {
+        val current = ensureNote()
+        current.category = category
+        current.updatedAt = System.currentTimeMillis()
+        persist()
+        NotesStore.save(this, notes)
+        updateMetaChips()
+    }
+
+    private fun customCategoryDialog() {
+        val dialog = Dialog(this, R.style.Theme_Notes_Dialog)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.dialog_glass)
+            setPadding(dp(22), dp(22), dp(22), dp(22))
+        }
+        root.addView(TextView(this).apply {
+            text = getString(R.string.category_custom)
+            textSize = 18f
+            setTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.text))
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        val input = EditText(this).apply {
+            hint = getString(R.string.category_custom_hint)
+            setTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.text))
+            setHintTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.muted))
+            setBackgroundResource(R.drawable.search_bg)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        }
+        root.addView(input)
+        root.addView(Button(this).apply {
+            text = getString(R.string.ok)
+            isAllCaps = false
+            setTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.accent_dark))
+            setBackgroundResource(R.drawable.btn_gradient)
+            stateListAnimator = null
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
+            ).apply { topMargin = dp(16) }
+            setOnClickListener {
+                val name = input.text.toString().trim()
+                dialog.dismiss()
+                if (name.isNotEmpty()) setCategory(name)
+            }
+        })
+        dialog.setContentView(root)
+        dialog.window?.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+        )
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+        input.requestFocus()
+    }
+
+    private fun pickReminder() {
+        val existing = note?.reminderAt ?: 0L
+        if (existing > System.currentTimeMillis()) {
+            ThemedDialog.options(
+                this,
+                getString(R.string.reminder),
+                listOf(
+                    getString(R.string.reminder_set) to { reminderDateTimePicker() },
+                    getString(R.string.reminder_clear) to { clearReminder() }
+                ),
+                destructiveIndex = 1
+            )
+        } else {
+            reminderDateTimePicker()
+        }
+    }
+
+    private fun reminderDateTimePicker() {
+        val cal = Calendar.getInstance().apply {
+            add(Calendar.HOUR_OF_DAY, 1)
+        }
+        DatePickerDialog(
+            this, R.style.Theme_Notes_Dialog,
+            { _, year, month, day ->
+                TimePickerDialog(
+                    this, R.style.Theme_Notes_Dialog,
+                    { _, hour, minute ->
+                        val whenCal = Calendar.getInstance().apply {
+                            set(year, month, day, hour, minute, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        setReminder(whenCal.timeInMillis)
+                    },
+                    cal.get(Calendar.HOUR_OF_DAY),
+                    cal.get(Calendar.MINUTE),
+                    true
+                ).show()
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    private fun setReminder(atMillis: Long) {
+        if (atMillis <= System.currentTimeMillis()) {
+            Toast.makeText(this, R.string.reminder_cleared, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9001
+            )
+        }
+        val current = ensureNote()
+        current.reminderAt = atMillis
+        current.updatedAt = System.currentTimeMillis()
+        persist()
+        NotesStore.save(this, notes)
+        ReminderScheduler.schedule(this, current)
+        updateMetaChips()
+        val date = DateFormat.getDateTimeInstance(
+            DateFormat.MEDIUM, DateFormat.SHORT
+        ).format(Date(atMillis))
+        Toast.makeText(
+            this, getString(R.string.reminder_saved, date), Toast.LENGTH_LONG
+        ).show()
+        if (Build.VERSION.SDK_INT >= 31) {
+            val alarm = getSystemService(android.app.AlarmManager::class.java)
+            if (alarm != null && !alarm.canScheduleExactAlarms()) {
+                Toast.makeText(
+                    this, R.string.reminder_exact_fallback, Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun clearReminder() {
+        val current = note ?: return
+        ReminderScheduler.cancel(this, current.id)
+        current.reminderAt = 0L
+        NotesStore.save(this, notes)
+        updateMetaChips()
+        Toast.makeText(this, R.string.reminder_cleared, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun pickImageSource() {
+        ThemedDialog.options(
+            this,
+            getString(R.string.add_image_block),
+            listOf(
+                getString(R.string.image_gallery) to { pickImageFromGallery() },
+                getString(R.string.image_camera) to { takePhoto() }
+            )
+        )
+    }
+
+    private fun pickImageFromGallery() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            MainActivity.markPickerReturn()
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_IMAGE_GALLERY)
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.image_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun takePhoto() {
+        try {
+            val file = File(
+                NotesStore.imagesDir(this),
+                "img_" + UUID.randomUUID().toString() + ".jpg"
+            )
+            pendingCameraFile = file
+            val uri = FileProvider.getUriForFile(
+                this, "cc.loc.hussein.notes.fileprovider", file
+            )
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            MainActivity.markPickerReturn()
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_IMAGE_CAMERA)
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.image_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun addImageBlock(fileName: String) {
+        flushSnapshot()
+        val activeIndex = blockViews.indexOfFirst { it.edit.hasFocus() }
+        val insertAt = if (activeIndex >= 0) activeIndex + 1 else blockViews.size
+        createBlockView("image", fileName, insertAt)
+        editorScroll.post { editorScroll.fullScroll(View.FOCUS_DOWN) }
+        persist(); updateMeta(); pushSnapshot(); updateToolbar()
+    }
+
+    private fun pickPdfAction() {
+        ThemedDialog.options(
+            this,
+            getString(R.string.export_pdf),
+            listOf(
+                getString(R.string.pdf_save) to { savePdf() },
+                getString(R.string.pdf_share) to { sharePdf() }
+            )
+        )
+    }
+
+    /** Current editor content as a Note for export (saved first). */
+    private fun noteForExport(): Note {
+        persist()
+        return ensureNote()
+    }
+
+    private fun pdfFileName(): String {
+        val title = titleInput.text.toString().trim()
+            .ifBlank { getString(R.string.untitled) }
+            .replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim()
+            .ifBlank { "note" }
+        return "$title.pdf"
+    }
+
+    private fun savePdf() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_TITLE, pdfFileName())
+        }
+        try {
+            MainActivity.markPickerReturn()
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_PDF_SAVE)
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.pdf_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun sharePdf() {
+        try {
+            val bytes = PdfExporter.export(this, noteForExport())
+            val file = File(cacheDir, pdfFileName())
+            file.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(
+                this, "cc.loc.hussein.notes.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, titleInput.text.toString().trim())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, getString(R.string.pdf_share)))
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.pdf_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        MainActivity.markPickerReturn()
+        if (resultCode != RESULT_OK) {
+            if (requestCode == REQUEST_IMAGE_CAMERA) {
+                pendingCameraFile?.delete()
+                pendingCameraFile = null
+            }
+            return
+        }
+        when (requestCode) {
+            REQUEST_IMAGE_GALLERY -> {
+                val uri = data?.data ?: return
+                try {
+                    val mime = contentResolver.getType(uri).orEmpty()
+                    val ext = when {
+                        mime.contains("png") -> "png"
+                        mime.contains("webp") -> "webp"
+                        mime.contains("gif") -> "gif"
+                        else -> "jpg"
+                    }
+                    val name = "img_" + UUID.randomUUID().toString() + "." + ext
+                    val dest = NotesStore.imageFile(this, name)
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("no input stream")
+                    input.use { stream ->
+                        dest.outputStream().use { stream.copyTo(it) }
+                    }
+                    if (dest.length() == 0L) throw IllegalStateException("empty image")
+                    addImageBlock(name)
+                } catch (e: Exception) {
+                    Toast.makeText(this, R.string.image_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
+            REQUEST_IMAGE_CAMERA -> {
+                val file = pendingCameraFile
+                pendingCameraFile = null
+                if (file != null && file.exists() && file.length() > 0) {
+                    addImageBlock(file.name)
+                } else {
+                    Toast.makeText(this, R.string.image_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
+            REQUEST_PDF_SAVE -> {
+                val uri = data?.data ?: return
+                try {
+                    val bytes = PdfExporter.export(this, noteForExport())
+                    var written = false
+                    for (mode in listOf("w", "wt", "wa")) {
+                        try {
+                            val out = contentResolver.openOutputStream(uri, mode)
+                                ?: continue
+                            out.use {
+                                it.write(bytes)
+                                it.flush()
+                            }
+                            written = true
+                            break
+                        } catch (e: Exception) {
+                        }
+                    }
+                    Toast.makeText(
+                        this,
+                        if (written) R.string.pdf_saved else R.string.pdf_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, R.string.pdf_failed, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     companion object {
         const val EXTRA_NOTE_ID = "note_id"
+        private const val REQUEST_IMAGE_GALLERY = 5101
+        private const val REQUEST_IMAGE_CAMERA = 5102
+        private const val REQUEST_PDF_SAVE = 5103
         private val NUMBERED_REGEX = Regex("^(\\d+)\\. ")
     }
 }

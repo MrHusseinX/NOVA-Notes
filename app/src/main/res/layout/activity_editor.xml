@@ -102,6 +102,57 @@
                     android:textSize="25sp"
                     android:textStyle="bold" />
 
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnCategory"
+                            android:layout_width="wrap_content"
+                            android:layout_height="42dp"
+                            android:background="@drawable/btn_ghost"
+                            android:paddingStart="16dp"
+                            android:paddingEnd="16dp"
+                            android:text="@string/category"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text"
+                            android:textSize="13sp" />
+
+                        <Button
+                            android:id="@+id/btnReminder"
+                            android:layout_width="wrap_content"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/btn_ghost"
+                            android:paddingStart="16dp"
+                            android:paddingEnd="16dp"
+                            android:text="@string/reminder"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text"
+                            android:textSize="13sp" />
+
+                        <Button
+                            android:id="@+id/btnPdf"
+                            android:layout_width="wrap_content"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/btn_ghost"
+                            android:paddingStart="16dp"
+                            android:paddingEnd="16dp"
+                            android:text="@string/export_pdf"
+                            android:textAllCaps="false"
+                            android:textColor="@color/accent"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
                 <LinearLayout
                     android:id="@+id/linkChips"
                     android:layout_width="match_parent"
@@ -145,6 +196,18 @@
             android:text="@string/add_code_block"
             android:textAllCaps="false"
             android:textColor="@color/accent"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnAddImage"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/btn_ghost"
+            android:text="@string/add_image_block"
+            android:textAllCaps="false"
+            android:textColor="@color/text"
             android:textSize="14sp" />
     </LinearLayout>
 

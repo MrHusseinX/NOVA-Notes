@@ -10,12 +10,15 @@ import android.widget.Button
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.text.DateFormat
+import java.util.Date
 
 class SettingsActivity : Activity() {
 
     companion object {
         private const val REQ_BACKUP_SAVE = 4101
         private const val REQ_BACKUP_RESTORE = 4102
+        private const val REQ_AUTO_BACKUP_PICK = 4103
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -51,6 +54,7 @@ class SettingsActivity : Activity() {
 
         findViewById<View>(R.id.rowBackupSave).setOnClickListener { startBackupSave() }
         findViewById<View>(R.id.rowBackupRestore).setOnClickListener { startBackupRestore() }
+        setupAutoBackup()
 
         findViewById<View>(R.id.rowWebsite).setOnClickListener {
             openLink("https://hussein.loc.cc")
@@ -102,6 +106,7 @@ class SettingsActivity : Activity() {
             putExtra(Intent.EXTRA_TITLE, "nova-notes-backup.json")
         }
         try {
+            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_BACKUP_SAVE)
         } catch (e: Exception) {
@@ -119,6 +124,7 @@ class SettingsActivity : Activity() {
             )
         }
         try {
+            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_BACKUP_RESTORE)
         } catch (e: Exception) {
@@ -130,24 +136,89 @@ class SettingsActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        MainActivity.markPickerReturn()
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         when (requestCode) {
             REQ_BACKUP_SAVE -> saveBackupTo(uri)
             REQ_BACKUP_RESTORE -> restoreBackupFrom(uri)
+            REQ_AUTO_BACKUP_PICK -> {
+                if (AutoBackup.enable(this, uri)) {
+                    Toast.makeText(this, R.string.auto_backup_on, Toast.LENGTH_SHORT).show()
+                    // First backup right away so the file is never empty.
+                    Thread {
+                        if (AutoBackup.writeBackup(this)) {
+                            getSharedPreferences("auto_backup", Context.MODE_PRIVATE)
+                                .edit()
+                                .putLong("last_backup_at", System.currentTimeMillis())
+                                .apply()
+                        }
+                        runOnUiThread { refreshAutoBackupUi() }
+                    }.start()
+                } else {
+                    Toast.makeText(
+                        this, R.string.auto_backup_pick_failed, Toast.LENGTH_LONG
+                    ).show()
+                }
+                refreshAutoBackupUi()
+            }
         }
     }
 
     private fun saveBackupTo(uri: Uri) {
-        try {
-            val json = NotesStore.exportJson(this)
-            contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(json.toByteArray(Charsets.UTF_8))
-            } ?: throw IllegalStateException("no output stream")
-            Toast.makeText(this, R.string.backup_saved, Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, R.string.backup_failed, Toast.LENGTH_SHORT).show()
+        val bytes = NotesStore.exportJson(this).toByteArray(Charsets.UTF_8)
+        var lastError: Exception? = null
+        // Google Drive's DocumentsProvider rejects the "wt" (truncate)
+        // mode on many versions and the write silently fails / leaves a
+        // 0-byte file. Plain "w" is the mode Drive accepts; fall back
+        // through the others for local providers.
+        for (mode in listOf("w", "wt", "wa")) {
+            try {
+                val out = contentResolver.openOutputStream(uri, mode)
+                    ?: throw IllegalStateException("no output stream ($mode)")
+                out.use {
+                    it.write(bytes)
+                    it.flush()
+                }
+                // Verify something actually landed before claiming success.
+                val written = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        var total = 0L
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                        }
+                        total
+                    } ?: -1L
+                } catch (e: Exception) {
+                    -1L // Drive size/readback can lag; write itself succeeded
+                }
+                if (written == 0L) {
+                    lastError = IllegalStateException("file is empty after write ($mode)")
+                    continue
+                }
+                MainActivity.markPickerReturn()
+                Toast.makeText(
+                    this,
+                    getString(R.string.backup_saved) + " — " +
+                        getString(R.string.backup_images_note),
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            } catch (e: Exception) {
+                lastError = e
+            }
         }
+        Toast.makeText(
+            this,
+            getString(
+                R.string.backup_failed_reason,
+                lastError?.message ?: lastError?.javaClass?.simpleName ?: "unknown"
+            ),
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun restoreBackupFrom(uri: Uri) {
@@ -155,7 +226,7 @@ class SettingsActivity : Activity() {
             val text = contentResolver.openInputStream(uri)?.use { input ->
                 input.readBytes().toString(Charsets.UTF_8)
             } ?: throw IllegalStateException("no input stream")
-            NotesStore.parseBackup(text)
+            NotesStore.parseBackup(text, this)
         } catch (e: Exception) {
             null
         }
@@ -179,6 +250,7 @@ class SettingsActivity : Activity() {
                     }
                 }
                 NotesStore.save(this, byId.values.toList())
+                ReminderScheduler.rescheduleAll(this)
                 Toast.makeText(
                     this,
                     getString(R.string.backup_restored, imported.size),
@@ -187,6 +259,7 @@ class SettingsActivity : Activity() {
             },
             onNegative = {
                 NotesStore.save(this, imported)
+                ReminderScheduler.rescheduleAll(this)
                 Toast.makeText(
                     this,
                     getString(R.string.backup_restored, imported.size),
@@ -194,6 +267,91 @@ class SettingsActivity : Activity() {
                 ).show()
             }
         )
+    }
+
+    // ---------- Weekly auto backup ----------
+
+    private fun setupAutoBackup() {
+        val switch = findViewById<Switch>(R.id.switchAutoBackup)
+        refreshAutoBackupUi()
+        switch.setOnCheckedChangeListener { _, checked ->
+            if (checked) {
+                if (AutoBackup.backupUri(this) == null) {
+                    // Need the user to pick the Drive file once.
+                    pickAutoBackupFile()
+                } else {
+                    AutoBackup.setEnabled(this, true)
+                    Toast.makeText(this, R.string.auto_backup_on, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                AutoBackup.setEnabled(this, false)
+                Toast.makeText(this, R.string.auto_backup_off, Toast.LENGTH_SHORT).show()
+            }
+            refreshAutoBackupUi()
+        }
+        findViewById<View>(R.id.rowAutoBackup).setOnClickListener {
+            // Tapping the row (re)picks the backup file.
+            pickAutoBackupFile()
+        }
+    }
+
+    private fun refreshAutoBackupUi() {
+        val switch = findViewById<Switch>(R.id.switchAutoBackup)
+        val enabled = AutoBackup.isEnabled(this) && AutoBackup.backupUri(this) != null
+        if (switch.isChecked != enabled) {
+            switch.setOnCheckedChangeListener(null)
+            switch.isChecked = enabled
+            setupAutoBackupListenerOnly(switch)
+        }
+        val last = AutoBackup.lastBackupAt(this)
+        findViewById<TextView>(R.id.autoBackupStatus).text = when {
+            AutoBackup.backupUri(this) == null -> getString(R.string.auto_backup_sub)
+            last == 0L -> getString(R.string.auto_backup_never)
+            else -> getString(
+                R.string.auto_backup_last,
+                DateFormat.getDateTimeInstance(
+                    DateFormat.MEDIUM, DateFormat.SHORT
+                ).format(Date(last))
+            )
+        }
+    }
+
+    private fun setupAutoBackupListenerOnly(switch: Switch) {
+        switch.setOnCheckedChangeListener { _, checked ->
+            if (checked) {
+                if (AutoBackup.backupUri(this) == null) {
+                    pickAutoBackupFile()
+                } else {
+                    AutoBackup.setEnabled(this, true)
+                    Toast.makeText(this, R.string.auto_backup_on, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                AutoBackup.setEnabled(this, false)
+                Toast.makeText(this, R.string.auto_backup_off, Toast.LENGTH_SHORT).show()
+            }
+            refreshAutoBackupUi()
+        }
+    }
+
+    private fun pickAutoBackupFile() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "nova-notes-backup.json")
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+        try {
+            MainActivity.markPickerReturn()
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_AUTO_BACKUP_PICK)
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.auto_backup_pick_failed, Toast.LENGTH_LONG).show()
+            refreshAutoBackupUi()
+        }
     }
 
     private fun openLink(url: String) {

@@ -1,6 +1,7 @@
 package cc.loc.hussein.notes
 
 import android.content.Context
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -8,9 +9,9 @@ import java.util.UUID
 import java.util.regex.Pattern
 
 /**
- * One section of a note. [type] is "text" (rich text, [content] is HTML)
- * or "code" ([content] is raw code with its own copy button) — so a full
- * tutorial can be saved and copied section by section.
+ * One section of a note. [type] is "text" (rich text, [content] is HTML),
+ * "code" ([content] is raw code with its own copy button) or "image"
+ * ([content] is the file name inside the app-private images folder).
  */
 data class NoteBlock(
     val type: String,
@@ -28,7 +29,11 @@ data class Note(
     var blocks: MutableList<NoteBlock> = mutableListOf(),
     var pinned: Boolean,
     val createdAt: Long,
-    var updatedAt: Long
+    var updatedAt: Long,
+    /** Category label (preset key or custom text); empty = none. */
+    var category: String = "",
+    /** Reminder time in epoch millis; 0 = no reminder. */
+    var reminderAt: Long = 0L
 )
 
 /** Local-only notes storage: one JSON file in app-private storage. No cloud. */
@@ -42,6 +47,25 @@ object NotesStore {
     )
 
     private fun file(context: Context): File = File(context.filesDir, FILE_NAME)
+
+    /** App-private folder holding note images. */
+    fun imagesDir(context: Context): File =
+        File(context.filesDir, "images").apply { mkdirs() }
+
+    fun imageFile(context: Context, name: String): File =
+        File(imagesDir(context), File(name).name)
+
+    /** Deletes the image files belonging to [note] (best effort). */
+    fun deleteNoteImages(context: Context, note: Note) {
+        for (b in note.blocks) {
+            if (b.type == "image") {
+                try { imageFile(context, b.content).delete() } catch (e: Exception) { }
+            }
+        }
+    }
+
+    /** Per-image cap for embedding into a JSON backup (base64 inflates ~33%). */
+    const val MAX_EMBED_IMAGE_BYTES = 2L * 1024 * 1024
 
     @Synchronized
     fun load(context: Context): MutableList<Note> = readNotes(context)
@@ -74,10 +98,28 @@ object NotesStore {
         }
     }
 
-    private fun blocksToJson(blocks: List<NoteBlock>): JSONArray {
+    private fun blocksToJson(
+        blocks: List<NoteBlock>,
+        context: Context? = null,
+        embedImages: Boolean = false
+    ): JSONArray {
         val array = JSONArray()
         for (b in blocks) {
-            array.put(JSONObject().put("type", b.type).put("content", b.content))
+            val o = JSONObject().put("type", b.type).put("content", b.content)
+            if (embedImages && context != null && b.type == "image") {
+                try {
+                    val f = imageFile(context, b.content)
+                    if (f.exists() && f.length() in 1..MAX_EMBED_IMAGE_BYTES) {
+                        o.put(
+                            "imageData",
+                            Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
+                        )
+                    }
+                } catch (e: Exception) {
+                    // Too big / unreadable: block stays, image not embedded.
+                }
+            }
+            array.put(o)
         }
         return array
     }
@@ -89,7 +131,8 @@ object NotesStore {
             val blocks = mutableListOf<NoteBlock>()
             for (i in 0 until array.length()) {
                 val b = array.optJSONObject(i) ?: continue
-                val type = if (b.optString("type") == "code") "code" else "text"
+                val rawType = b.optString("type")
+                val type = if (rawType == "code" || rawType == "image") rawType else "text"
                 blocks.add(NoteBlock(type, b.optString("content", "")))
             }
             if (blocks.isNotEmpty()) return blocks
@@ -99,16 +142,22 @@ object NotesStore {
         return mutableListOf(NoteBlock("text", html))
     }
 
-    private fun noteToJson(n: Note): JSONObject =
+    private fun noteToJson(
+        n: Note,
+        context: Context? = null,
+        embedImages: Boolean = false
+    ): JSONObject =
         JSONObject()
             .put("id", n.id)
             .put("title", n.title)
             .put("body", n.body)
             .put("bodyHtml", n.bodyHtml)
-            .put("blocks", blocksToJson(n.blocks))
+            .put("blocks", blocksToJson(n.blocks, context, embedImages))
             .put("pinned", n.pinned)
             .put("createdAt", n.createdAt)
             .put("updatedAt", n.updatedAt)
+            .put("category", n.category)
+            .put("reminderAt", n.reminderAt)
 
     private fun noteFromJson(o: JSONObject): Note {
         val body = o.optString("body", "")
@@ -121,24 +170,34 @@ object NotesStore {
             blocks = blocksFromJson(o, body, bodyHtml),
             pinned = o.optBoolean("pinned", false),
             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-            updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+            updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+            category = o.optString("category", ""),
+            reminderAt = o.optLong("reminderAt", 0L)
         )
     }
 
-    /** Backup file content: wrapper object with all notes. */
+    /**
+     * Backup file content: wrapper object with all notes. Images up to
+     * [MAX_EMBED_IMAGE_BYTES] each are embedded as base64; larger images
+     * keep their block but the picture itself is not in the backup.
+     */
     fun exportJson(context: Context): String {
         val array = JSONArray()
-        for (n in load(context)) array.put(noteToJson(n))
+        for (n in load(context)) array.put(noteToJson(n, context, embedImages = true))
         return JSONObject()
             .put("app", "NOVA Notes")
-            .put("version", 3)
+            .put("version", 4)
             .put("exportedAt", System.currentTimeMillis())
             .put("notes", array)
             .toString(2)
     }
 
-    /** Parses a backup file (wrapper object or bare notes array). Null if invalid. */
-    fun parseBackup(text: String): List<Note>? {
+    /**
+     * Parses a backup file (wrapper object or bare notes array). Null if
+     * invalid. Embedded base64 images are written back into the app-private
+     * images folder when [context] is given.
+     */
+    fun parseBackup(text: String, context: Context? = null): List<Note>? {
         return try {
             val trimmed = text.trim()
             val array = if (trimmed.startsWith("{")) {
@@ -149,11 +208,32 @@ object NotesStore {
             val notes = mutableListOf<Note>()
             for (i in 0 until array.length()) {
                 val o = array.optJSONObject(i) ?: continue
+                if (context != null) restoreEmbeddedImages(context, o)
                 notes.add(noteFromJson(o))
             }
             notes
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /** Writes any base64-embedded images of one backup note to disk. */
+    private fun restoreEmbeddedImages(context: Context, noteJson: JSONObject) {
+        val blocks = noteJson.optJSONArray("blocks") ?: return
+        for (i in 0 until blocks.length()) {
+            val b = blocks.optJSONObject(i) ?: continue
+            if (b.optString("type") != "image") continue
+            val data = b.optString("imageData", "")
+            if (data.isEmpty()) continue
+            try {
+                val bytes = Base64.decode(data, Base64.DEFAULT)
+                if (bytes.isNotEmpty() && bytes.size <= MAX_EMBED_IMAGE_BYTES) {
+                    imageFile(context, b.optString("content", "image.jpg"))
+                        .writeBytes(bytes)
+                }
+            } catch (e: Exception) {
+                // Corrupt image data: skip it, the note still restores.
+            }
         }
     }
 
