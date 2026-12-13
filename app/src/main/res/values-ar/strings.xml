@@ -187,4 +187,6 @@
     <string name="reminder_tomorrow">غداً</string>
     <string name="reminder_in_days">بعد %1$d يوم</string>
     <string name="write_first">اكتب شيئاً أولاً</string>
+    <string name="notes_title">الملاحظات</string>
+    <string name="filter">تصفية</string>
 </resources>

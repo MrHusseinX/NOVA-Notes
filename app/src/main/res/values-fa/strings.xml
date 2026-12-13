@@ -187,4 +187,6 @@
     <string name="reminder_tomorrow">فردا</string>
     <string name="reminder_in_days">%1$d روز دیگر</string>
     <string name="write_first">اول چیزی بنویس</string>
+    <string name="notes_title">یادداشت‌ها</string>
+    <string name="filter">فیلتر</string>
 </resources>

@@ -187,4 +187,6 @@ Deleted notes wait here for 30 days.</string>
     <string name="reminder_tomorrow">tomorrow</string>
     <string name="reminder_in_days">in %1$dd</string>
     <string name="write_first">Write something first</string>
+    <string name="notes_title">Notes</string>
+    <string name="filter">Filter</string>
 </resources>

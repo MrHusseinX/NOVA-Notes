@@ -8,58 +8,61 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:paddingStart="20dp"
+        android:paddingTop="24dp"
+        android:paddingEnd="20dp">
 
-        <FrameLayout
+        <!-- Simple Samsung-style header: title + filter + settings -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-            <ImageView
-                android:layout_width="230dp"
-                android:layout_height="69dp"
-                android:layout_gravity="center"
-                android:contentDescription="@string/app_name"
-                android:src="@drawable/logo_header" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/notes_title"
+                android:textColor="@color/text"
+                android:textSize="32sp"
+                android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btnTrash"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:layout_gravity="start|center_vertical"
+                android:id="@+id/btnFilter"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
                 android:background="@drawable/btn_ghost"
-                android:contentDescription="@string/trash"
-                android:text="🗑"
+                android:contentDescription="@string/filter"
+                android:minWidth="44dp"
+                android:minHeight="44dp"
+                android:padding="0dp"
+                android:text="⧩"
                 android:textAllCaps="false"
                 android:textColor="@color/text"
                 android:textSize="20sp" />
 
             <Button
                 android:id="@+id/btnSettings"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:layout_gravity="end|center_vertical"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
                 android:background="@drawable/btn_ghost"
                 android:contentDescription="@string/settings"
+                android:minWidth="44dp"
+                android:minHeight="44dp"
+                android:padding="0dp"
                 android:text="⚙"
                 android:textAllCaps="false"
                 android:textColor="@color/text"
-                android:textSize="22sp" />
-        </FrameLayout>
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center"
-            android:text="@string/subtitle"
-            android:textColor="@color/muted"
-            android:textSize="14sp" />
+                android:textSize="20sp" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/searchInput"
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginTop="20dp"
+            android:layout_height="50dp"
+            android:layout_marginTop="18dp"
             android:background="@drawable/search_bg"
             android:hint="@string/search_hint"
             android:imeOptions="actionSearch"
@@ -71,38 +74,12 @@
             android:textColorHint="@color/muted"
             android:textSize="15sp" />
 
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/categoryChips"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/typeChips"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
         <TextView
             android:id="@+id/notesCount"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
-            android:layout_marginTop="18dp"
+            android:layout_marginTop="16dp"
             android:layout_marginBottom="10dp"
             android:textColor="@color/muted"
             android:textSize="13sp" />
@@ -112,15 +89,18 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <ListView
+            <GridView
                 android:id="@+id/notesList"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:clipToPadding="false"
-                android:divider="@android:color/transparent"
-                android:dividerHeight="12dp"
+                android:horizontalSpacing="12dp"
                 android:layoutAnimation="@anim/list_layout_animation"
-                android:paddingBottom="96dp" />
+                android:numColumns="2"
+                android:paddingBottom="104dp"
+                android:scrollbars="none"
+                android:stretchMode="columnWidth"
+                android:verticalSpacing="12dp" />
 
             <LinearLayout
                 android:id="@+id/emptyState"

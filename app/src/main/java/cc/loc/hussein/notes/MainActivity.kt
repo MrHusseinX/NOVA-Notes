@@ -20,11 +20,9 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ImageButton
-import android.widget.ListView
+import android.widget.GridView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import java.text.DateFormat
 import java.util.Date
 
@@ -34,7 +32,7 @@ class MainActivity : Activity() {
         super.attachBaseContext(LocaleHelper.wrap(newBase))
     }
 
-    private lateinit var listView: ListView
+    private lateinit var listView: GridView
     private lateinit var emptyState: View
     private lateinit var emptyText: TextView
     private lateinit var notesCount: TextView
@@ -78,9 +76,9 @@ class MainActivity : Activity() {
             Haptics.tap(it)
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        findViewById<Button>(R.id.btnTrash).setOnClickListener {
+        findViewById<Button>(R.id.btnFilter).setOnClickListener {
             Haptics.tap(it)
-            startActivity(Intent(this, TrashActivity::class.java))
+            showFilterMenu()
         }
         findViewById<Button>(R.id.btnNewNote).setOnClickListener {
             Haptics.tap(it)
@@ -98,7 +96,6 @@ class MainActivity : Activity() {
 
         pendingOpenNoteId = intent.getStringExtra(EXTRA_OPEN_NOTE_ID)
         pendingNewNote = intent.getBooleanExtra(EXTRA_NEW_NOTE, false)
-        buildTypeChips()
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -123,7 +120,6 @@ class MainActivity : Activity() {
         if (checkLock()) return
         NotesStore.purgeExpiredTrash(this)
         allNotes = NotesStore.load(this)
-        buildCategoryChips()
         refreshList()
         AutoBackup.checkDue(this)
         NotesWidget.updateAll(this)
@@ -366,8 +362,7 @@ class MainActivity : Activity() {
                 note.deletedAt = System.currentTimeMillis()
                 NotesStore.save(this, allNotes)
                 NotesWidget.updateAll(this)
-                buildCategoryChips()
-                refreshList()
+                        refreshList()
                 Haptics.confirm(listView)
                 Toast.makeText(this, R.string.note_deleted, Toast.LENGTH_SHORT).show()
             }
@@ -402,99 +397,64 @@ class MainActivity : Activity() {
         listView.visibility = if (visibleNotes.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    private fun chipButton(label: String, selected: Boolean, onClick: () -> Unit): Button {
-        val density = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(
-                ContextCompat.getColor(
-                    this@MainActivity, if (selected) R.color.accent else R.color.text
-                )
-            )
-            setBackgroundResource(
-                if (selected) R.drawable.fmt_btn_active else R.drawable.btn_ghost
-            )
-            stateListAnimator = null
-            setPadding((16 * density).toInt(), 0, (16 * density).toInt(), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, (40 * density).toInt()
-            ).apply { marginEnd = (8 * density).toInt() }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun buildCategoryChips() {
-        val container = findViewById<LinearLayout>(R.id.categoryChips)
-        container.removeAllViews()
-        val present = linkedSetOf<String>()
+    /**
+     * Filters live in this overflow menu instead of chip rows on the main
+     * screen (Samsung-style clean): categories, type filter, and trash.
+     */
+    private fun showFilterMenu() {
         val activeNotes = NotesStore.active(allNotes)
-        // Presets that are in use first, then custom categories in use.
+        val present = linkedSetOf<String>()
         for (preset in Categories.PRESETS) {
             if (activeNotes.any { it.category == preset }) present.add(preset)
         }
         for (note in activeNotes) {
             if (note.category.isNotEmpty()) present.add(note.category)
         }
-        if (selectedCategory.isNotEmpty() && selectedCategory !in present) {
-            selectedCategory = ""
-        }
-        container.addView(
-            chipButton(getString(R.string.category_all), selectedCategory.isEmpty()) {
+        fun mark(selected: Boolean, label: String) =
+            (if (selected) "✓ " else "") + label
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        items.add(
+            mark(selectedCategory.isEmpty(), getString(R.string.category_all)) to {
                 selectedCategory = ""
-                buildCategoryChips()
                 refreshList()
             }
         )
         for (category in present) {
-            container.addView(
-                chipButton(
-                    "🏷 " + Categories.label(this, category),
-                    selectedCategory == category
-                ) {
+            items.add(
+                mark(
+                    selectedCategory == category,
+                    "🏷 " + Categories.label(this, category)
+                ) to {
                     selectedCategory = category
-                    buildCategoryChips()
                     refreshList()
                 }
             )
         }
-    }
-
-    private fun buildTypeChips() {
-        val container = findViewById<LinearLayout>(R.id.typeChips)
-        container.removeAllViews()
-        val options = listOf(
+        val typeOptions = listOf(
             "all" to R.string.filter_all,
             "code" to R.string.filter_code,
             "links" to R.string.filter_links
         )
-        for ((value, labelRes) in options) {
-            container.addView(
-                chipButton(getString(labelRes), typeFilter == value) {
-                    typeFilter = value
-                    buildTypeChips()
-                    refreshList()
-                }
-            )
+        for ((value, labelRes) in typeOptions) {
+            items.add(mark(typeFilter == value, getString(labelRes)) to {
+                typeFilter = value
+                refreshList()
+            })
         }
-    }
-
-    private fun openLink(url: String) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (e: Exception) {
-            Toast.makeText(this, R.string.no_browser, Toast.LENGTH_SHORT).show()
-        }
+        items.add("🗑 " + getString(R.string.trash) to {
+            startActivity(Intent(this, TrashActivity::class.java))
+        })
+        ThemedDialog.options(
+            activity = this,
+            title = getString(R.string.filter),
+            items = items
+        )
     }
 
     private class NoteHolder(view: View) {
         val title: TextView = view.findViewById(R.id.noteTitle)
         val pin: TextView = view.findViewById(R.id.notePin)
         val body: TextView = view.findViewById(R.id.noteBody)
-        val copy: ImageButton = view.findViewById(R.id.noteCopy)
-        val delete: ImageButton = view.findViewById(R.id.noteDelete)
-        val linkChip: TextView = view.findViewById(R.id.noteLinkChip)
         val thumb: ImageView = view.findViewById(R.id.noteThumb)
         val categoryChip: TextView = view.findViewById(R.id.noteCategoryChip)
         val reminder: TextView = view.findViewById(R.id.noteReminder)
@@ -522,8 +482,8 @@ class MainActivity : Activity() {
             val note = visibleNotes[position]
             val locked = note.isLocked
 
-            // Click handling on the card root itself: focusable child buttons
-            // (copy/delete) can stop ListView from dispatching item clicks,
+            // Click handling on the card root itself: child views can stop
+            // GridView from dispatching item clicks,
             // so tapping anywhere on the card must open the note here.
             view.setOnClickListener { openNote(note) }
             view.setOnLongClickListener {
@@ -539,34 +499,12 @@ class MainActivity : Activity() {
                 // Body, thumbnail, links and copy stay hidden until unlocked.
                 holder.body.text = getString(R.string.note_locked_preview)
                 holder.body.visibility = View.VISIBLE
-                holder.copy.visibility = View.GONE
-                holder.linkChip.visibility = View.GONE
                 holder.thumb.visibility = View.GONE
                 holder.thumb.setImageBitmap(null)
             } else {
                 holder.body.text = note.body.trim()
                 holder.body.visibility =
                     if (note.body.isBlank()) View.GONE else View.VISIBLE
-                holder.copy.visibility = View.VISIBLE
-                holder.copy.setOnClickListener {
-                    Haptics.tap(it)
-                    copyNote(note)
-                }
-
-                val links = NotesStore.extractLinks(note.body)
-                if (links.isEmpty()) {
-                    holder.linkChip.visibility = View.GONE
-                } else {
-                    holder.linkChip.visibility = View.VISIBLE
-                    holder.linkChip.text = NotesStore.linkLabel(links.first()) +
-                        if (links.size > 1) "  +${links.size - 1}" else ""
-                    holder.linkChip.setOnClickListener { openLink(links.first()) }
-                    holder.linkChip.setOnLongClickListener {
-                        copyToClipboard(links.joinToString("\n"))
-                        true
-                    }
-                }
-
                 val firstImage = note.blocks.firstOrNull { it.type == "image" }
                 val bitmap = firstImage?.let {
                     ImageLoader.load(
@@ -582,14 +520,12 @@ class MainActivity : Activity() {
                 }
             }
 
-            holder.delete.setOnClickListener { confirmDelete(note) }
-
             if (note.category.isEmpty()) {
                 holder.categoryChip.visibility = View.GONE
             } else {
                 holder.categoryChip.visibility = View.VISIBLE
                 holder.categoryChip.text =
-                    "🏷 " + Categories.label(this@MainActivity, note.category)
+                    Categories.label(this@MainActivity, note.category)
             }
 
             if (note.reminderAt > System.currentTimeMillis()) {

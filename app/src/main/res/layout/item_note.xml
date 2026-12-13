@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Clean Samsung-style grid card: title, preview, date. Actions via long-press. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/card_bg"
     android:clipToOutline="true"
     android:foreground="?android:attr/selectableItemBackground"
+    android:minHeight="150dp"
     android:orientation="vertical"
-    android:padding="18dp">
+    android:padding="16dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -20,49 +22,25 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:maxLines="2"
             android:textColor="@color/text"
-            android:textSize="17sp"
+            android:textSize="16sp"
             android:textStyle="bold" />
-
-        <ImageButton
-            android:id="@+id/noteCopy"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/btn_ghost"
-            android:contentDescription="@string/copy"
-            android:focusable="false"
-            android:focusableInTouchMode="false"
-            android:padding="9dp"
-            android:src="@drawable/ic_copy" />
-
-        <ImageButton
-            android:id="@+id/noteDelete"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/btn_ghost"
-            android:contentDescription="@string/delete"
-            android:focusable="false"
-            android:focusableInTouchMode="false"
-            android:padding="9dp"
-            android:src="@drawable/ic_delete" />
 
         <TextView
             android:id="@+id/notePin"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:text="📌"
-            android:textSize="15sp"
+            android:textSize="13sp"
             android:visibility="gone" />
     </LinearLayout>
 
     <ImageView
         android:id="@+id/noteThumb"
         android:layout_width="match_parent"
-        android:layout_height="150dp"
+        android:layout_height="90dp"
         android:layout_marginTop="10dp"
         android:contentDescription="@string/image_block"
         android:scaleType="centerCrop"
@@ -74,64 +52,36 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:ellipsize="end"
-        android:lineSpacingMultiplier="1.25"
-        android:maxLines="3"
+        android:lineSpacingMultiplier="1.3"
+        android:maxLines="5"
         android:textColor="@color/muted"
-        android:textSize="14sp" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/noteCategoryChip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/chip_bg"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:paddingStart="12dp"
-            android:paddingTop="5dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="5dp"
-            android:textColor="@color/text"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/noteReminder"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:textColor="@color/accent"
-            android:textSize="12sp"
-            android:visibility="gone" />
-    </LinearLayout>
+        android:textSize="13sp" />
 
     <TextView
-        android:id="@+id/noteLinkChip"
+        android:id="@+id/noteCategoryChip"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:background="@drawable/chip_bg"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingStart="12dp"
-        android:paddingTop="5dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="5dp"
         android:textColor="@color/accent"
-        android:textSize="12sp"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/noteReminder"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="@color/accent"
+        android:textSize="11sp"
         android:visibility="gone" />
 
     <TextView
         android:id="@+id/noteDate"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="8dp"
         android:textColor="@color/muted"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 </LinearLayout>
