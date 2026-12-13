@@ -1,0 +1,4 @@
+-dontwarn androidx.fragment.**
+-dontwarn androidx.lifecycle.**
+-dontwarn androidx.savedstate.**
+-dontwarn androidx.activity.**
