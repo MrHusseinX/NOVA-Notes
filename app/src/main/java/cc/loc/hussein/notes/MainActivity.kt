@@ -8,7 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
@@ -16,7 +17,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.graphics.BitmapFactory
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var listView: ListView
+    private lateinit var emptyState: View
     private lateinit var emptyText: TextView
     private lateinit var notesCount: TextView
     private lateinit var searchInput: EditText
@@ -47,6 +48,19 @@ class MainActivity : Activity() {
     /** "all" / "code" / "links" search type filter. */
     private var typeFilter = "all"
     private var pendingOpenNoteId: String? = null
+    private var pendingNewNote = false
+    private var pendingUnlockNoteId: String? = null
+
+    /** Refreshes reminder countdowns once a minute while visible. */
+    private val handler = Handler(Looper.getMainLooper())
+    private val countdownTick = object : Runnable {
+        override fun run() {
+            if (visibleNotes.any { it.reminderAt > System.currentTimeMillis() }) {
+                refreshList()
+            }
+            handler.postDelayed(this, 60_000L)
+        }
+    }
     private var appliedLanguage: String? = null
     private var lockLaunched = false
 
@@ -55,23 +69,27 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         listView = findViewById(R.id.notesList)
+        emptyState = findViewById(R.id.emptyState)
         emptyText = findViewById(R.id.emptyText)
         notesCount = findViewById(R.id.notesCount)
         searchInput = findViewById(R.id.searchInput)
 
         findViewById<Button>(R.id.btnSettings).setOnClickListener {
+            Haptics.tap(it)
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        findViewById<Button>(R.id.btnNewNote).setOnClickListener {
-            openEditor(null)
+        findViewById<Button>(R.id.btnTrash).setOnClickListener {
+            Haptics.tap(it)
+            startActivity(Intent(this, TrashActivity::class.java))
         }
-        findViewById<Button>(R.id.btnImport).setOnClickListener {
-            importFile()
+        findViewById<Button>(R.id.btnNewNote).setOnClickListener {
+            Haptics.tap(it)
+            showCreateSheet()
         }
 
         listView.adapter = NotesAdapter()
         listView.setOnItemClickListener { _, _, position, _ ->
-            visibleNotes.getOrNull(position)?.let { openEditor(it.id) }
+            visibleNotes.getOrNull(position)?.let { openNote(it) }
         }
         listView.setOnItemLongClickListener { _, _, position, _ ->
             visibleNotes.getOrNull(position)?.let { showNoteMenu(it) }
@@ -79,6 +97,7 @@ class MainActivity : Activity() {
         }
 
         pendingOpenNoteId = intent.getStringExtra(EXTRA_OPEN_NOTE_ID)
+        pendingNewNote = intent.getBooleanExtra(EXTRA_NEW_NOTE, false)
         buildTypeChips()
 
         searchInput.addTextChangedListener(object : TextWatcher {
@@ -102,53 +121,56 @@ class MainActivity : Activity() {
             return
         }
         if (checkLock()) return
+        NotesStore.purgeExpiredTrash(this)
         allNotes = NotesStore.load(this)
         buildCategoryChips()
         refreshList()
         AutoBackup.checkDue(this)
+        NotesWidget.updateAll(this)
+        handler.removeCallbacks(countdownTick)
+        handler.postDelayed(countdownTick, 60_000L)
         val openId = pendingOpenNoteId
         if (openId != null) {
             pendingOpenNoteId = null
-            if (allNotes.any { it.id == openId }) openEditor(openId)
+            allNotes.firstOrNull { it.id == openId && !it.isTrashed }
+                ?.let { openNote(it) }
+        } else if (pendingNewNote) {
+            pendingNewNote = false
+            openEditor(null)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(countdownTick)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingOpenNoteId = intent.getStringExtra(EXTRA_OPEN_NOTE_ID)
+        pendingNewNote = intent.getBooleanExtra(EXTRA_NEW_NOTE, false)
     }
 
     override fun onStop() {
         super.onStop()
-        if (unlockedAt > 0L) backgroundedAt = SystemClock.elapsedRealtime()
         lockLaunched = false
     }
 
-    /** Returns true if the lock screen was launched and UI should stay hidden. */
+    /**
+     * Lock is asked ONLY once per process: on cold start / process restart.
+     * Once unlocked, internal navigation (settings, editor, system pickers)
+     * and backgrounding/returning while the process is alive never re-lock.
+     * Returns true if the lock screen was launched and UI should stay hidden.
+     */
     private fun checkLock(): Boolean {
+        if (unlockedThisProcess) return false
         if (lockLaunched) return true
-        if (!LockStore.hasPin(this)) {
-            launchLock(LockActivity.MODE_SETUP)
-            return true
-        }
-        val now = SystemClock.elapsedRealtime()
-        // Returning from a system file picker (backup/import) is not
-        // "leaving the app": never re-lock for it, however long it took.
-        if (unlockedAt > 0L && pickerReturnAt > backgroundedAt &&
-            now - pickerReturnAt < PICKER_SUPPRESS_MS
-        ) {
-            unlockedAt = now
-            backgroundedAt = 0L
-            return false
-        }
-        val needsLock = unlockedAt == 0L ||
-            (backgroundedAt > unlockedAt && now - backgroundedAt > LOCK_GRACE_MS)
-        if (needsLock) {
-            launchLock(LockActivity.MODE_UNLOCK)
-            return true
-        }
-        return false
+        launchLock(
+            if (LockStore.hasPin(this)) LockActivity.MODE_UNLOCK
+            else LockActivity.MODE_SETUP
+        )
+        return true
     }
 
     private fun launchLock(mode: String) {
@@ -170,7 +192,6 @@ class MainActivity : Activity() {
             )
         }
         try {
-            markPickerReturn()
             startActivityForResult(intent, REQUEST_IMPORT)
         } catch (e: Exception) {
             Toast.makeText(this, R.string.import_failed, Toast.LENGTH_SHORT).show()
@@ -179,7 +200,12 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        markPickerReturn()
+        if (requestCode == REQUEST_UNLOCK_NOTE) {
+            val noteId = pendingUnlockNoteId
+            pendingUnlockNoteId = null
+            if (resultCode == RESULT_OK && noteId != null) openEditor(noteId)
+            return
+        }
         if (requestCode != REQUEST_IMPORT || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         try {
@@ -201,6 +227,7 @@ class MainActivity : Activity() {
             allNotes = NotesStore.load(this)
             allNotes.add(0, note)
             NotesStore.save(this, allNotes)
+            NotesWidget.updateAll(this)
             refreshList()
             val textCount = note.blocks.count { it.type == "text" }
             val codeCount = note.blocks.count { it.type == "code" }
@@ -215,10 +242,64 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openEditor(noteId: String?) {
+    /** Opens a note; a locked note asks for its own PIN/fingerprint first. */
+    private fun openNote(note: Note) {
+        if (note.isLocked) {
+            pendingUnlockNoteId = note.id
+            val intent = Intent(this, NoteLockActivity::class.java).apply {
+                putExtra(NoteLockActivity.EXTRA_MODE, NoteLockActivity.MODE_UNLOCK)
+                putExtra(NoteLockActivity.EXTRA_NOTE_ID, note.id)
+            }
+            startActivityForResult(intent, REQUEST_UNLOCK_NOTE)
+        } else {
+            openEditor(note.id)
+        }
+    }
+
+    private fun openEditor(noteId: String?, startMode: String? = null) {
         val intent = Intent(this, NoteEditorActivity::class.java)
         if (noteId != null) intent.putExtra(NoteEditorActivity.EXTRA_NOTE_ID, noteId)
+        if (startMode != null) {
+            intent.putExtra(NoteEditorActivity.EXTRA_START_MODE, startMode)
+        }
         startActivity(intent)
+    }
+
+    /**
+     * Clean bottom-sheet create menu from the blue + button:
+     * new note / import file / code note / checklist.
+     */
+    private fun showCreateSheet() {
+        val dialog = android.app.Dialog(this, R.style.Theme_Notes_Sheet)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(R.layout.bottom_sheet_create)
+        dialog.setCancelable(true)
+        dialog.window?.apply {
+            setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+            )
+            setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setGravity(android.view.Gravity.BOTTOM)
+            setDimAmount(0.55f)
+        }
+        fun row(id: Int, action: () -> Unit) {
+            dialog.findViewById<View>(id).setOnClickListener {
+                dialog.dismiss()
+                action()
+            }
+        }
+        row(R.id.rowNewNote) { openEditor(null) }
+        row(R.id.rowImport) { importFile() }
+        row(R.id.rowCodeNote) {
+            openEditor(null, NoteEditorActivity.START_CODE)
+        }
+        row(R.id.rowChecklist) {
+            openEditor(null, NoteEditorActivity.START_CHECKLIST)
+        }
+        dialog.show()
     }
 
     private fun noteText(note: Note): String =
@@ -236,23 +317,37 @@ class MainActivity : Activity() {
 
     /** Long-press menu on a note card: Copy / Pin / Delete. */
     private fun showNoteMenu(note: Note) {
-        ThemedDialog.options(
-            activity = this,
-            title = note.title.ifBlank { getString(R.string.untitled) },
-            items = listOf(
+        Haptics.tap(listView)
+        val items = if (note.isLocked) {
+            // Locked: no copy — the body stays hidden until unlocked.
+            listOf<Pair<String, () -> Unit>>(
+                getString(R.string.note_unlock_open) to { openNote(note) },
+                getString(if (note.pinned) R.string.unpin else R.string.pin) to {
+                    togglePin(note)
+                },
+                getString(R.string.delete) to { confirmDelete(note) }
+            )
+        } else {
+            listOf<Pair<String, () -> Unit>>(
                 getString(R.string.copy) to { copyNote(note) },
                 getString(if (note.pinned) R.string.unpin else R.string.pin) to {
                     togglePin(note)
                 },
                 getString(R.string.delete) to { confirmDelete(note) }
-            ),
-            destructiveIndex = 2
+            )
+        }
+        ThemedDialog.options(
+            activity = this,
+            title = note.title.ifBlank { getString(R.string.untitled) },
+            items = items,
+            destructiveIndex = items.lastIndex
         )
     }
 
     private fun togglePin(note: Note) {
         note.pinned = !note.pinned
         NotesStore.save(this, allNotes)
+        NotesWidget.updateAll(this)
         refreshList()
     }
 
@@ -266,31 +361,37 @@ class MainActivity : Activity() {
             negativeText = getString(R.string.cancel),
             destructive = true,
             onPositive = {
+                // To the trash for 30 days — images are kept for restore.
                 ReminderScheduler.cancel(this, note.id)
-                NotesStore.deleteNoteImages(this, note)
-                allNotes.removeAll { it.id == note.id }
+                note.deletedAt = System.currentTimeMillis()
                 NotesStore.save(this, allNotes)
+                NotesWidget.updateAll(this)
+                buildCategoryChips()
                 refreshList()
+                Haptics.confirm(listView)
                 Toast.makeText(this, R.string.note_deleted, Toast.LENGTH_SHORT).show()
             }
         )
     }
 
     private fun refreshList() {
-        visibleNotes = NotesStore.sorted(allNotes.filter { note ->
+        val activeNotes = NotesStore.active(allNotes)
+        visibleNotes = NotesStore.sorted(activeNotes.filter { note ->
+            // Locked notes match by title only; their body stays hidden.
             (query.isEmpty() ||
                 note.title.contains(query, ignoreCase = true) ||
-                note.body.contains(query, ignoreCase = true)) &&
+                (!note.isLocked && note.body.contains(query, ignoreCase = true))) &&
                 (selectedCategory.isEmpty() || note.category == selectedCategory) &&
                 when (typeFilter) {
-                    "code" -> note.blocks.any { it.type == "code" }
-                    "links" -> NotesStore.extractLinks(note.body).isNotEmpty()
+                    "code" -> !note.isLocked && note.blocks.any { it.type == "code" }
+                    "links" -> !note.isLocked &&
+                        NotesStore.extractLinks(note.body).isNotEmpty()
                     else -> true
                 }
         })
         (listView.adapter as? BaseAdapter)?.notifyDataSetChanged()
-        notesCount.text = getString(R.string.notes_count, allNotes.size)
-        emptyText.visibility = if (visibleNotes.isEmpty()) View.VISIBLE else View.GONE
+        notesCount.text = getString(R.string.notes_count, activeNotes.size)
+        emptyState.visibility = if (visibleNotes.isEmpty()) View.VISIBLE else View.GONE
         emptyText.text = getString(
             if (query.isEmpty() && selectedCategory.isEmpty() && typeFilter == "all") {
                 R.string.no_notes
@@ -328,11 +429,12 @@ class MainActivity : Activity() {
         val container = findViewById<LinearLayout>(R.id.categoryChips)
         container.removeAllViews()
         val present = linkedSetOf<String>()
+        val activeNotes = NotesStore.active(allNotes)
         // Presets that are in use first, then custom categories in use.
         for (preset in Categories.PRESETS) {
-            if (allNotes.any { it.category == preset }) present.add(preset)
+            if (activeNotes.any { it.category == preset }) present.add(preset)
         }
-        for (note in allNotes) {
+        for (note in activeNotes) {
             if (note.category.isNotEmpty()) present.add(note.category)
         }
         if (selectedCategory.isNotEmpty() && selectedCategory !in present) {
@@ -386,119 +488,146 @@ class MainActivity : Activity() {
         }
     }
 
+    private class NoteHolder(view: View) {
+        val title: TextView = view.findViewById(R.id.noteTitle)
+        val pin: TextView = view.findViewById(R.id.notePin)
+        val body: TextView = view.findViewById(R.id.noteBody)
+        val copy: ImageButton = view.findViewById(R.id.noteCopy)
+        val delete: ImageButton = view.findViewById(R.id.noteDelete)
+        val linkChip: TextView = view.findViewById(R.id.noteLinkChip)
+        val thumb: ImageView = view.findViewById(R.id.noteThumb)
+        val categoryChip: TextView = view.findViewById(R.id.noteCategoryChip)
+        val reminder: TextView = view.findViewById(R.id.noteReminder)
+        val date: TextView = view.findViewById(R.id.noteDate)
+    }
+
     private inner class NotesAdapter : BaseAdapter() {
         override fun getCount(): Int = visibleNotes.size
         override fun getItem(position: Int): Note = visibleNotes[position]
         override fun getItemId(position: Int): Long = position.toLong()
+        override fun hasStableIds(): Boolean = true
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: LayoutInflater.from(this@MainActivity)
-                .inflate(R.layout.item_note, parent, false)
+            val view: View
+            val holder: NoteHolder
+            if (convertView == null) {
+                view = LayoutInflater.from(this@MainActivity)
+                    .inflate(R.layout.item_note, parent, false)
+                holder = NoteHolder(view)
+                view.tag = holder
+            } else {
+                view = convertView
+                holder = view.tag as NoteHolder
+            }
             val note = visibleNotes[position]
+            val locked = note.isLocked
 
             // Click handling on the card root itself: focusable child buttons
             // (copy/delete) can stop ListView from dispatching item clicks,
-            // so tapping anywhere on the card must open the editor here.
-            view.setOnClickListener { openEditor(note.id) }
+            // so tapping anywhere on the card must open the note here.
+            view.setOnClickListener { openNote(note) }
             view.setOnLongClickListener {
                 showNoteMenu(note)
                 true
             }
 
-            view.findViewById<TextView>(R.id.noteTitle).text =
+            holder.title.text = (if (locked) "🔒 " else "") +
                 note.title.ifBlank { getString(R.string.untitled) }
-            view.findViewById<TextView>(R.id.notePin).visibility =
-                if (note.pinned) View.VISIBLE else View.GONE
+            holder.pin.visibility = if (note.pinned) View.VISIBLE else View.GONE
 
-            val bodyView = view.findViewById<TextView>(R.id.noteBody)
-            bodyView.text = note.body.trim()
-            bodyView.visibility = if (note.body.isBlank()) View.GONE else View.VISIBLE
-
-            view.findViewById<ImageButton>(R.id.noteCopy).setOnClickListener {
-                copyNote(note)
-            }
-            view.findViewById<ImageButton>(R.id.noteDelete).setOnClickListener {
-                confirmDelete(note)
-            }
-
-            val chip = view.findViewById<TextView>(R.id.noteLinkChip)
-            val links = NotesStore.extractLinks(note.body)
-            if (links.isEmpty()) {
-                chip.visibility = View.GONE
+            if (locked) {
+                // Body, thumbnail, links and copy stay hidden until unlocked.
+                holder.body.text = getString(R.string.note_locked_preview)
+                holder.body.visibility = View.VISIBLE
+                holder.copy.visibility = View.GONE
+                holder.linkChip.visibility = View.GONE
+                holder.thumb.visibility = View.GONE
+                holder.thumb.setImageBitmap(null)
             } else {
-                chip.visibility = View.VISIBLE
-                chip.text = NotesStore.linkLabel(links.first()) +
-                    if (links.size > 1) "  +${links.size - 1}" else ""
-                chip.setOnClickListener { openLink(links.first()) }
-                chip.setOnLongClickListener {
-                    copyToClipboard(links.joinToString("\n"))
-                    true
+                holder.body.text = note.body.trim()
+                holder.body.visibility =
+                    if (note.body.isBlank()) View.GONE else View.VISIBLE
+                holder.copy.visibility = View.VISIBLE
+                holder.copy.setOnClickListener {
+                    Haptics.tap(it)
+                    copyNote(note)
                 }
-            }
 
-            val thumb = view.findViewById<ImageView>(R.id.noteThumb)
-            val firstImage = note.blocks.firstOrNull { it.type == "image" }
-            if (firstImage == null) {
-                thumb.visibility = View.GONE
-                thumb.setImageBitmap(null)
-            } else {
-                try {
-                    val f = NotesStore.imageFile(this@MainActivity, firstImage.content)
-                    val bitmap = if (f.exists()) {
-                        BitmapFactory.decodeFile(f.absolutePath)
-                    } else null
-                    if (bitmap != null) {
-                        thumb.setImageBitmap(bitmap)
-                        thumb.visibility = View.VISIBLE
-                    } else {
-                        thumb.visibility = View.GONE
+                val links = NotesStore.extractLinks(note.body)
+                if (links.isEmpty()) {
+                    holder.linkChip.visibility = View.GONE
+                } else {
+                    holder.linkChip.visibility = View.VISIBLE
+                    holder.linkChip.text = NotesStore.linkLabel(links.first()) +
+                        if (links.size > 1) "  +${links.size - 1}" else ""
+                    holder.linkChip.setOnClickListener { openLink(links.first()) }
+                    holder.linkChip.setOnLongClickListener {
+                        copyToClipboard(links.joinToString("\n"))
+                        true
                     }
-                } catch (e: Exception) {
-                    thumb.visibility = View.GONE
+                }
+
+                val firstImage = note.blocks.firstOrNull { it.type == "image" }
+                val bitmap = firstImage?.let {
+                    ImageLoader.load(
+                        NotesStore.imageFile(this@MainActivity, it.content), 720
+                    )
+                }
+                if (bitmap != null) {
+                    holder.thumb.setImageBitmap(bitmap)
+                    holder.thumb.visibility = View.VISIBLE
+                } else {
+                    holder.thumb.visibility = View.GONE
+                    holder.thumb.setImageBitmap(null)
                 }
             }
 
-            val categoryChip = view.findViewById<TextView>(R.id.noteCategoryChip)
+            holder.delete.setOnClickListener { confirmDelete(note) }
+
             if (note.category.isEmpty()) {
-                categoryChip.visibility = View.GONE
+                holder.categoryChip.visibility = View.GONE
             } else {
-                categoryChip.visibility = View.VISIBLE
-                categoryChip.text = "🏷 " + Categories.label(this@MainActivity, note.category)
+                holder.categoryChip.visibility = View.VISIBLE
+                holder.categoryChip.text =
+                    "🏷 " + Categories.label(this@MainActivity, note.category)
             }
 
-            val reminderView = view.findViewById<TextView>(R.id.noteReminder)
             if (note.reminderAt > System.currentTimeMillis()) {
-                reminderView.visibility = View.VISIBLE
-                reminderView.text = "⏰ " + DateFormat.getDateTimeInstance(
+                holder.reminder.visibility = View.VISIBLE
+                val countdown = ReminderScheduler.countdown(
+                    this@MainActivity, note.reminderAt
+                )
+                val date = DateFormat.getDateTimeInstance(
                     DateFormat.SHORT, DateFormat.SHORT
                 ).format(Date(note.reminderAt))
+                holder.reminder.text = if (countdown.isEmpty()) {
+                    "⏰ $date"
+                } else {
+                    "⏰ $countdown · $date"
+                }
             } else {
-                reminderView.visibility = View.GONE
+                holder.reminder.visibility = View.GONE
             }
 
-            val date = DateFormat.getDateTimeInstance(
+            holder.date.text = DateFormat.getDateTimeInstance(
                 DateFormat.MEDIUM, DateFormat.SHORT
             ).format(Date(note.updatedAt))
-            view.findViewById<TextView>(R.id.noteDate).text = date
             return view
         }
     }
 
     companion object {
         const val EXTRA_OPEN_NOTE_ID = "open_note_id"
-        private const val LOCK_GRACE_MS = 5_000L
+        const val EXTRA_NEW_NOTE = "new_note"
         private const val REQUEST_IMPORT = 41
+        private const val REQUEST_UNLOCK_NOTE = 42
 
-        var unlockedAt = 0L
-        var backgroundedAt = 0L
-
-        /** Last time a system file picker was launched / returned from. */
-        var pickerReturnAt = 0L
-        private const val PICKER_SUPPRESS_MS = 180_000L
-
-        fun markPickerReturn() {
-            pickerReturnAt = SystemClock.elapsedRealtime()
-            if (unlockedAt > 0L) unlockedAt = pickerReturnAt
-        }
+        /**
+         * Process-scoped: false on cold start / after the process is killed,
+         * true once the user has unlocked (or set up the PIN) in this process.
+         * Never reset while the process lives, so the lock shows only when
+         * the app is opened, not when moving around inside it.
+         */
+        var unlockedThisProcess = false
     }
 }

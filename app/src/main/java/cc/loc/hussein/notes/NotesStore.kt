@@ -33,8 +33,21 @@ data class Note(
     /** Category label (preset key or custom text); empty = none. */
     var category: String = "",
     /** Reminder time in epoch millis; 0 = no reminder. */
-    var reminderAt: Long = 0L
-)
+    var reminderAt: Long = 0L,
+    /** When the note was moved to trash (epoch millis); 0 = not in trash. */
+    var deletedAt: Long = 0L,
+    /** Per-note lock: base64 salt + salted SHA-256 hash of its own PIN. */
+    var lockSalt: String = "",
+    var lockHash: String = "",
+    /** Whether fingerprint can unlock this note (in addition to its PIN). */
+    var lockFingerprint: Boolean = false
+) {
+    /** True when this note has its own PIN lock. */
+    val isLocked: Boolean get() = lockHash.isNotEmpty()
+
+    /** True when this note sits in the trash. */
+    val isTrashed: Boolean get() = deletedAt > 0L
+}
 
 /** Local-only notes storage: one JSON file in app-private storage. No cloud. */
 object NotesStore {
@@ -158,6 +171,10 @@ object NotesStore {
             .put("updatedAt", n.updatedAt)
             .put("category", n.category)
             .put("reminderAt", n.reminderAt)
+            .put("deletedAt", n.deletedAt)
+            .put("lockSalt", n.lockSalt)
+            .put("lockHash", n.lockHash)
+            .put("lockFingerprint", n.lockFingerprint)
 
     private fun noteFromJson(o: JSONObject): Note {
         val body = o.optString("body", "")
@@ -172,7 +189,11 @@ object NotesStore {
             createdAt = o.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
             category = o.optString("category", ""),
-            reminderAt = o.optLong("reminderAt", 0L)
+            reminderAt = o.optLong("reminderAt", 0L),
+            deletedAt = o.optLong("deletedAt", 0L),
+            lockSalt = o.optString("lockSalt", ""),
+            lockHash = o.optString("lockHash", ""),
+            lockFingerprint = o.optBoolean("lockFingerprint", false)
         )
     }
 
@@ -186,7 +207,7 @@ object NotesStore {
         for (n in load(context)) array.put(noteToJson(n, context, embedImages = true))
         return JSONObject()
             .put("app", "NOVA Notes")
-            .put("version", 4)
+            .put("version", 5)
             .put("exportedAt", System.currentTimeMillis())
             .put("notes", array)
             .toString(2)
@@ -235,6 +256,32 @@ object NotesStore {
                 // Corrupt image data: skip it, the note still restores.
             }
         }
+    }
+
+    /** How long a deleted note stays in the trash before auto-purge. */
+    const val TRASH_KEEP_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** Notes that are not in the trash. */
+    fun active(notes: List<Note>): List<Note> = notes.filter { !it.isTrashed }
+
+    /** Notes currently in the trash, most recently deleted first. */
+    fun trashed(notes: List<Note>): List<Note> =
+        notes.filter { it.isTrashed }.sortedByDescending { it.deletedAt }
+
+    /**
+     * Permanently deletes trash notes older than [TRASH_KEEP_MS]
+     * (including their image files). Returns how many were purged.
+     * Saves only when something actually changed.
+     */
+    @Synchronized
+    fun purgeExpiredTrash(context: Context): Int {
+        val notes = readNotes(context)
+        val cutoff = System.currentTimeMillis() - TRASH_KEEP_MS
+        val expired = notes.filter { it.isTrashed && it.deletedAt < cutoff }
+        if (expired.isEmpty()) return 0
+        for (note in expired) deleteNoteImages(context, note)
+        save(context, notes.filter { it !in expired })
+        return expired.size
     }
 
     fun sorted(notes: List<Note>): List<Note> =

@@ -2,7 +2,6 @@ package cc.loc.hussein.notes
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ScaleGestureDetector
@@ -36,9 +35,7 @@ class ImageViewerActivity : Activity() {
         val name = intent.getStringExtra(EXTRA_IMAGE_NAME).orEmpty()
         try {
             val file = NotesStore.imageFile(this, name)
-            if (file.exists()) {
-                image.setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
-            }
+            ImageLoader.load(file, 2400)?.let { image.setImageBitmap(it) }
         } catch (e: Exception) {
         }
 

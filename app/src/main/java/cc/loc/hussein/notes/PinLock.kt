@@ -56,3 +56,38 @@ object LockStore {
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 }
+
+/**
+ * Per-note PIN lock helpers. Each locked note carries its own random salt
+ * and salted SHA-256 hash (stored on the note itself), independent from
+ * the app-wide PIN in [LockStore].
+ */
+object NoteLock {
+
+    /** Returns (saltBase64, hashBase64) for a new note PIN. */
+    fun create(pin: String): Pair<String, String> {
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        return Base64.encodeToString(salt, Base64.NO_WRAP) to hash(pin, salt)
+    }
+
+    fun check(note: Note, pin: String): Boolean {
+        if (note.lockHash.isEmpty() || note.lockSalt.isEmpty()) return false
+        val salt = try {
+            Base64.decode(note.lockSalt, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            return false
+        }
+        return MessageDigest.isEqual(
+            hash(pin, salt).toByteArray(Charsets.UTF_8),
+            note.lockHash.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun hash(pin: String, salt: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(salt)
+        val bytes = digest.digest(pin.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+}

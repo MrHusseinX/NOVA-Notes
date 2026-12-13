@@ -300,7 +300,7 @@ class LockActivity : Activity() {
     }
 
     private fun unlockSuccess() {
-        MainActivity.unlockedAt = SystemClock.elapsedRealtime()
+        MainActivity.unlockedThisProcess = true
         finish()
     }
 

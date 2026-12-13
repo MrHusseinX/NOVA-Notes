@@ -63,7 +63,32 @@ object ReminderScheduler {
     fun rescheduleAll(context: Context) {
         val now = System.currentTimeMillis()
         for (note in NotesStore.load(context)) {
-            if (note.reminderAt > now) schedule(context, note)
+            if (!note.isTrashed && note.reminderAt > now) schedule(context, note)
+        }
+    }
+
+    /**
+     * Human countdown to a reminder, e.g. "in 25m", "in 2h 15m",
+     * "tomorrow", "in 3d". Empty when the time already passed.
+     */
+    fun countdown(context: Context, reminderAt: Long): String {
+        val diffMs = reminderAt - System.currentTimeMillis()
+        if (diffMs <= 0) return ""
+        val localized = LocaleHelper.wrap(context)
+        val totalMinutes = (diffMs / 60_000L).toInt()
+        val hours = totalMinutes / 60
+        val minutes = totalMinutes % 60
+        val days = hours / 24
+        return when {
+            totalMinutes < 1 -> localized.getString(R.string.reminder_in_soon)
+            hours < 1 -> localized.getString(R.string.reminder_in_minutes, minutes)
+            hours < 24 && minutes == 0 ->
+                localized.getString(R.string.reminder_in_hours, hours)
+            hours < 24 -> localized.getString(
+                R.string.reminder_in_hours_minutes, hours, minutes
+            )
+            days == 1 -> localized.getString(R.string.reminder_tomorrow)
+            else -> localized.getString(R.string.reminder_in_days, days)
         }
     }
 
@@ -88,11 +113,18 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val noteId = intent.getStringExtra(EXTRA_NOTE_ID) ?: return
         val note = NotesStore.load(context).firstOrNull { it.id == noteId }
+        // A trashed note's reminder never notifies.
+        if (note?.isTrashed == true) return
         val title = note?.title?.ifBlank { null }
             ?: intent.getStringExtra(EXTRA_TITLE)?.ifBlank { null }
             ?: context.getString(R.string.untitled)
-        val body = note?.body?.trim()?.lineSequence()?.firstOrNull { it.isNotBlank() }
-            ?: context.getString(R.string.reminder_notification_text)
+        // A locked note's body stays hidden in the notification too.
+        val body = if (note?.isLocked == true) {
+            context.getString(R.string.note_locked_preview)
+        } else {
+            note?.body?.trim()?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                ?: context.getString(R.string.reminder_notification_text)
+        }
 
         val manager = context.getSystemService(NotificationManager::class.java)
             ?: return
@@ -151,6 +183,7 @@ class ReminderReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        NotesStore.purgeExpiredTrash(context)
         ReminderScheduler.rescheduleAll(context)
         AutoBackup.schedule(context)
     }

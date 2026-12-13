@@ -8,7 +8,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -75,15 +74,16 @@ class NoteEditorActivity : Activity() {
     private lateinit var charCount: TextView
     private lateinit var editorDate: TextView
     private lateinit var linkChips: LinearLayout
-    private lateinit var btnPin: Button
-    private lateinit var btnCategory: Button
-    private lateinit var btnReminder: Button
+    private lateinit var categoryChip: TextView
+    private lateinit var reminderChip: TextView
     private var pendingCameraFile: File? = null
     private lateinit var btnUndo: Button
     private lateinit var btnRedo: Button
 
     private var notes: MutableList<Note> = mutableListOf()
     private var note: Note? = null
+    /** True when the note already existed on disk when the editor opened. */
+    private var existedAtLoad = false
     private var loading = true
     private var suppress = false
 
@@ -126,28 +126,42 @@ class NoteEditorActivity : Activity() {
         charCount = findViewById(R.id.charCount)
         editorDate = findViewById(R.id.editorDate)
         linkChips = findViewById(R.id.linkChips)
-        btnPin = findViewById(R.id.btnPin)
-        btnCategory = findViewById(R.id.btnCategory)
-        btnReminder = findViewById(R.id.btnReminder)
+        categoryChip = findViewById(R.id.categoryChip)
+        reminderChip = findViewById(R.id.reminderChip)
         btnUndo = findViewById(R.id.btnUndo)
         btnRedo = findViewById(R.id.btnRedo)
 
         notes = NotesStore.load(this)
         val noteId = intent.getStringExtra(EXTRA_NOTE_ID)
-        note = notes.firstOrNull { it.id == noteId }
+        note = notes.firstOrNull { it.id == noteId && !it.isTrashed }
+        existedAtLoad = note != null
 
         val current = note
         if (current != null) {
             titleInput.setText(current.title)
             rebuildBlocks(current.blocks)
         } else {
-            rebuildBlocks(listOf(NoteBlock("text", "")))
-            bodyInput.requestFocus()
+            when (intent.getStringExtra(EXTRA_START_MODE)) {
+                START_CODE -> {
+                    rebuildBlocks(
+                        listOf(NoteBlock("code", ""), NoteBlock("text", ""))
+                    )
+                    blockViews.firstOrNull { it.type == "code" }?.edit?.requestFocus()
+                }
+                START_CHECKLIST -> {
+                    rebuildBlocks(listOf(NoteBlock("text", "☐ ")))
+                    bodyInput.requestFocus()
+                    bodyInput.setSelection(bodyInput.text?.length ?: 0)
+                }
+                else -> {
+                    rebuildBlocks(listOf(NoteBlock("text", "")))
+                    bodyInput.requestFocus()
+                }
+            }
         }
         loading = false
         buildFormatBar()
         updateMeta()
-        updatePinButton()
         updateLinkChips()
         pushSnapshot()
         updateToolbar()
@@ -168,38 +182,23 @@ class NoteEditorActivity : Activity() {
             }
         })
         findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
-        findViewById<Button>(R.id.btnAddText).setOnClickListener { addBlock("text") }
-        findViewById<Button>(R.id.btnAddCode).setOnClickListener { addBlock("code") }
-        findViewById<Button>(R.id.btnAddImage).setOnClickListener { pickImageSource() }
-        btnCategory.setOnClickListener { pickCategory() }
-        btnReminder.setOnClickListener { pickReminder() }
-        findViewById<Button>(R.id.btnPdf).setOnClickListener { pickPdfAction() }
+        findViewById<Button>(R.id.btnOverflow).setOnClickListener { showOverflowMenu() }
+        findViewById<Button>(R.id.btnAddSection).setOnClickListener { showAddSectionMenu() }
+        titleInput.setOnLongClickListener { copyNote(); true }
+        categoryChip.setOnClickListener { pickCategory() }
+        reminderChip.setOnClickListener { pickReminder() }
         updateMetaChips()
         btnUndo.setOnClickListener { undo() }
         btnRedo.setOnClickListener { redo() }
-        btnPin.setOnClickListener {
-            ensureNote()
-            note?.let {
-                it.pinned = !it.pinned
-                it.updatedAt = System.currentTimeMillis()
-                NotesStore.save(this, notes)
-                updatePinButton()
-                Toast.makeText(
-                    this,
-                    if (it.pinned) R.string.pinned else R.string.unpin,
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-        findViewById<Button>(R.id.btnCopy).setOnClickListener { copyNote() }
-        findViewById<Button>(R.id.btnShare).setOnClickListener { shareNote() }
-        findViewById<Button>(R.id.btnDelete).setOnClickListener { confirmDelete() }
     }
 
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(snapshotRunnable)
-        if (!loading) persist()
+        if (!loading) {
+            persist()
+            NotesWidget.updateAll(this)
+        }
     }
 
     // ---------- Blocks (text / code sections) ----------
@@ -225,14 +224,17 @@ class NoteEditorActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(
-                if (type == "code") R.drawable.code_bg else R.drawable.card_bg
-            )
-            setPadding(dp(16), dp(10), dp(16), dp(14))
+            if (type == "code") {
+                setBackgroundResource(R.drawable.code_bg)
+                setPadding(dp(14), dp(6), dp(14), dp(10))
+            } else {
+                // Clean body: no card box around text / image sections.
+                setPadding(0, dp(2), 0, dp(2))
+            }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(8) }
         }
 
         val header = LinearLayout(this).apply {
@@ -253,7 +255,7 @@ class NoteEditorActivity : Activity() {
                     if (type == "text") R.color.muted else R.color.accent
                 )
             )
-            textSize = 12f
+            textSize = 11f
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
             )
@@ -309,19 +311,15 @@ class NoteEditorActivity : Activity() {
         lateinit var blockView: BlockView
         if (type == "code") {
             val copyBtn = Button(this).apply {
-                text = getString(R.string.copy)
                 contentDescription = getString(R.string.copy_code)
                 isAllCaps = false
-                textSize = 13f
-                setTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.accent))
                 setBackgroundResource(R.drawable.fmt_btn_active)
                 setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_copy, 0, 0, 0)
-                compoundDrawablePadding = dp(6)
                 stateListAnimator = null
-                setPadding(dp(14), 0, dp(14), 0)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)
-                )
+                minWidth = dp(36)
+                minimumWidth = dp(36)
+                setPadding(dp(8), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
                 setOnClickListener {
                     val code = edit.text.toString()
                     if (code.isNotEmpty()) {
@@ -343,7 +341,10 @@ class NoteEditorActivity : Activity() {
             setTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.muted))
             setBackgroundResource(R.drawable.fmt_btn_bg)
             stateListAnimator = null
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            minWidth = dp(36)
+            minimumWidth = dp(36)
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
                 marginStart = dp(6)
             }
             setOnClickListener { deleteBlock(blockView) }
@@ -360,9 +361,7 @@ class NoteEditorActivity : Activity() {
                 contentDescription = getString(R.string.image_block)
                 try {
                     val f = NotesStore.imageFile(this@NoteEditorActivity, content)
-                    if (f.exists()) {
-                        setImageBitmap(BitmapFactory.decodeFile(f.absolutePath))
-                    }
+                    ImageLoader.load(f, 1080)?.let { setImageBitmap(it) }
                 } catch (e: Exception) {
                 }
                 setOnClickListener {
@@ -514,19 +513,21 @@ class NoteEditorActivity : Activity() {
                 text = label
                 contentDescription = getString(descRes)
                 isAllCaps = false
-                textSize = 16f
+                textSize = 15f
                 setTextColor(ContextCompat.getColor(this@NoteEditorActivity, R.color.text))
                 setBackgroundResource(R.drawable.fmt_btn_bg)
                 stateListAnimator = null
-                minWidth = (48 * density).toInt()
-                minimumWidth = (48 * density).toInt()
+                minWidth = (38 * density).toInt()
+                minimumWidth = (38 * density).toInt()
+                minHeight = (38 * density).toInt()
+                minimumHeight = (38 * density).toInt()
                 setPadding(
-                    (14 * density).toInt(), 0, (14 * density).toInt(), 0
+                    (10 * density).toInt(), 0, (10 * density).toInt(), 0
                 )
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (44 * density).toInt()
-                ).apply { marginEnd = (6 * density).toInt() }
+                    (38 * density).toInt()
+                ).apply { marginEnd = (5 * density).toInt() }
                 setOnTouchListener { v, event ->
                     when (event.action) {
                         MotionEvent.ACTION_DOWN ->
@@ -1057,9 +1058,17 @@ class NoteEditorActivity : Activity() {
             current.blocks = blocks
             current.updatedAt = System.currentTimeMillis()
         }
-        if (current.title.isBlank() && current.body.isBlank() && !hasImage && !hasMeta) {
+        if (current.title.isBlank() && current.body.isBlank() && !hasImage && !hasMeta &&
+            !current.isLocked
+        ) {
             ReminderScheduler.cancel(this, current.id)
-            notes.removeAll { it.id == current.id }
+            if (existedAtLoad) {
+                // An existing note emptied by accident goes to the trash,
+                // where it can be restored for 30 days.
+                current.deletedAt = System.currentTimeMillis()
+            } else {
+                notes.removeAll { it.id == current.id }
+            }
             note = null
         }
         NotesStore.save(this, notes)
@@ -1081,10 +1090,91 @@ class NoteEditorActivity : Activity() {
         }
     }
 
-    private fun updatePinButton() {
+    private fun togglePin() {
+        ensureNote()
+        note?.let {
+            it.pinned = !it.pinned
+            it.updatedAt = System.currentTimeMillis()
+            NotesStore.save(this, notes)
+            Toast.makeText(
+                this,
+                if (it.pinned) R.string.pinned else R.string.unpin,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /** Overflow ⋮ menu: all note actions in one clean sheet. */
+    private fun showOverflowMenu() {
         val pinned = note?.pinned == true
-        btnPin.alpha = if (pinned) 1f else 0.45f
-        btnPin.contentDescription = getString(if (pinned) R.string.unpin else R.string.pin)
+        val locked = note?.isLocked == true
+        val title = titleInput.text.toString().trim()
+            .ifBlank { getString(R.string.new_note) }
+        val items = mutableListOf<Pair<String, () -> Unit>>(
+            getString(R.string.reading_mode) to { openReadingMode() },
+            getString(if (pinned) R.string.unpin else R.string.pin) to { togglePin() },
+            getString(R.string.category) to { pickCategory() },
+            getString(R.string.reminder) to { pickReminder() }
+        )
+        if (locked) {
+            items.add(getString(R.string.note_lock_change) to { setNoteLock() })
+            items.add(getString(R.string.note_lock_remove) to { removeNoteLock() })
+        } else {
+            items.add(getString(R.string.note_lock) to { setNoteLock() })
+        }
+        items.add(getString(R.string.export_pdf) to { pickPdfAction() })
+        items.add(getString(R.string.share) to { shareNote() })
+        items.add(getString(R.string.copy) to { copyNote() })
+        items.add(getString(R.string.delete) to { confirmDelete() })
+        ThemedDialog.options(this, title, items, destructiveIndex = items.lastIndex)
+    }
+
+    /** Full-screen clean reading view of this note. */
+    private fun openReadingMode() {
+        persist()
+        val current = note
+        if (current == null) {
+            Toast.makeText(this, R.string.write_first, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(this, ReadingActivity::class.java)
+        intent.putExtra(ReadingActivity.EXTRA_NOTE_ID, current.id)
+        startActivity(intent)
+    }
+
+    /** Set / change this note's own PIN (result applied + saved here). */
+    private fun setNoteLock() {
+        persist()
+        val current = note
+        if (current == null) {
+            Toast.makeText(this, R.string.write_first, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(this, NoteLockActivity::class.java).apply {
+            putExtra(NoteLockActivity.EXTRA_MODE, NoteLockActivity.MODE_SET)
+            putExtra(NoteLockActivity.EXTRA_NOTE_ID, current.id)
+        }
+        startActivityForResult(intent, REQUEST_NOTE_LOCK_SET)
+    }
+
+    /** Verify the note PIN, then remove its lock. */
+    private fun removeNoteLock() {
+        val current = note ?: return
+        val intent = Intent(this, NoteLockActivity::class.java).apply {
+            putExtra(NoteLockActivity.EXTRA_MODE, NoteLockActivity.MODE_REMOVE)
+            putExtra(NoteLockActivity.EXTRA_NOTE_ID, current.id)
+        }
+        startActivityForResult(intent, REQUEST_NOTE_LOCK_REMOVE)
+    }
+
+    /** Blue + button menu: add a text / code / image section. */
+    private fun showAddSectionMenu() {
+        val items = listOf<Pair<String, () -> Unit>>(
+            getString(R.string.add_text_block) to { addBlock("text") },
+            getString(R.string.add_code_block) to { addBlock("code") },
+            getString(R.string.add_image_block) to { pickImageSource() }
+        )
+        ThemedDialog.options(this, getString(R.string.add_section), items)
     }
 
     /** Tappable link chips under the title for every link in the body. */
@@ -1130,6 +1220,7 @@ class NoteEditorActivity : Activity() {
     private fun copyNote() {
         val text = noteText()
         if (text.isEmpty()) return
+        Haptics.tap(window.decorView)
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("note", text))
         Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
@@ -1165,12 +1256,15 @@ class NoteEditorActivity : Activity() {
             negativeText = getString(R.string.cancel),
             destructive = true,
             onPositive = {
+                // To the trash for 30 days — images are kept for restore.
                 ReminderScheduler.cancel(this, current.id)
-                NotesStore.deleteNoteImages(this, current)
-                notes.removeAll { it.id == current.id }
+                current.deletedAt = System.currentTimeMillis()
                 NotesStore.save(this, notes)
+                NotesWidget.updateAll(this)
                 note = null
                 loading = true // stop onPause from re-saving the deleted note
+                Haptics.confirm(window.decorView)
+                Toast.makeText(this, R.string.note_deleted, Toast.LENGTH_SHORT).show()
                 finish()
             }
         )
@@ -1188,20 +1282,28 @@ class NoteEditorActivity : Activity() {
     // ---------- Category / reminder / image / PDF ----------
 
     private fun updateMetaChips() {
+        // Small chips under the title, shown only when actually set.
         val category = note?.category.orEmpty()
-        btnCategory.text = if (category.isEmpty()) {
-            "🏷 " + getString(R.string.category)
+        if (category.isEmpty()) {
+            categoryChip.visibility = View.GONE
         } else {
-            "🏷 " + Categories.label(this, category)
+            categoryChip.visibility = View.VISIBLE
+            categoryChip.text = "🏷 " + Categories.label(this, category)
         }
         val reminderAt = note?.reminderAt ?: 0L
-        btnReminder.text = if (reminderAt > System.currentTimeMillis()) {
+        if (reminderAt > System.currentTimeMillis()) {
             val date = DateFormat.getDateTimeInstance(
                 DateFormat.SHORT, DateFormat.SHORT
             ).format(Date(reminderAt))
-            "⏰ $date"
+            val countdown = ReminderScheduler.countdown(this, reminderAt)
+            reminderChip.visibility = View.VISIBLE
+            reminderChip.text = if (countdown.isEmpty()) {
+                "⏰ $date"
+            } else {
+                "⏰ $countdown · $date"
+            }
         } else {
-            "⏰ " + getString(R.string.reminder)
+            reminderChip.visibility = View.GONE
         }
     }
 
@@ -1385,7 +1487,6 @@ class NoteEditorActivity : Activity() {
             type = "image/*"
         }
         try {
-            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_IMAGE_GALLERY)
         } catch (e: Exception) {
@@ -1410,7 +1511,6 @@ class NoteEditorActivity : Activity() {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_IMAGE_CAMERA)
         } catch (e: Exception) {
@@ -1459,7 +1559,6 @@ class NoteEditorActivity : Activity() {
             putExtra(Intent.EXTRA_TITLE, pdfFileName())
         }
         try {
-            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_PDF_SAVE)
         } catch (e: Exception) {
@@ -1491,7 +1590,6 @@ class NoteEditorActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        MainActivity.markPickerReturn()
         if (resultCode != RESULT_OK) {
             if (requestCode == REQUEST_IMAGE_CAMERA) {
                 pendingCameraFile?.delete()
@@ -1532,6 +1630,33 @@ class NoteEditorActivity : Activity() {
                     Toast.makeText(this, R.string.image_failed, Toast.LENGTH_SHORT).show()
                 }
             }
+            REQUEST_NOTE_LOCK_SET -> {
+                val current = note ?: return
+                val salt = data?.getStringExtra(NoteLockActivity.EXTRA_SALT).orEmpty()
+                val hash = data?.getStringExtra(NoteLockActivity.EXTRA_HASH).orEmpty()
+                if (salt.isNotEmpty() && hash.isNotEmpty()) {
+                    current.lockSalt = salt
+                    current.lockHash = hash
+                    current.lockFingerprint = data?.getBooleanExtra(
+                        NoteLockActivity.EXTRA_FINGERPRINT, false
+                    ) == true
+                    current.updatedAt = System.currentTimeMillis()
+                    NotesStore.save(this, notes)
+                    NotesWidget.updateAll(this)
+                }
+            }
+            REQUEST_NOTE_LOCK_REMOVE -> {
+                val current = note ?: return
+                current.lockSalt = ""
+                current.lockHash = ""
+                current.lockFingerprint = false
+                current.updatedAt = System.currentTimeMillis()
+                NotesStore.save(this, notes)
+                NotesWidget.updateAll(this)
+                Toast.makeText(
+                    this, R.string.note_lock_removed, Toast.LENGTH_SHORT
+                ).show()
+            }
             REQUEST_PDF_SAVE -> {
                 val uri = data?.data ?: return
                 try {
@@ -1564,9 +1689,14 @@ class NoteEditorActivity : Activity() {
 
     companion object {
         const val EXTRA_NOTE_ID = "note_id"
+        const val EXTRA_START_MODE = "start_mode"
+        const val START_CODE = "code"
+        const val START_CHECKLIST = "checklist"
         private const val REQUEST_IMAGE_GALLERY = 5101
         private const val REQUEST_IMAGE_CAMERA = 5102
         private const val REQUEST_PDF_SAVE = 5103
+        private const val REQUEST_NOTE_LOCK_SET = 5104
+        private const val REQUEST_NOTE_LOCK_REMOVE = 5105
         private val NUMBERED_REGEX = Regex("^(\\d+)\\. ")
     }
 }

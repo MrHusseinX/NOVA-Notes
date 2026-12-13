@@ -52,6 +52,10 @@ class SettingsActivity : Activity() {
             fingerprintRow.visibility = View.GONE
         }
 
+        findViewById<View>(R.id.rowTrash).setOnClickListener {
+            Haptics.tap(it)
+            startActivity(Intent(this, TrashActivity::class.java))
+        }
         findViewById<View>(R.id.rowBackupSave).setOnClickListener { startBackupSave() }
         findViewById<View>(R.id.rowBackupRestore).setOnClickListener { startBackupRestore() }
         setupAutoBackup()
@@ -106,7 +110,6 @@ class SettingsActivity : Activity() {
             putExtra(Intent.EXTRA_TITLE, "nova-notes-backup.json")
         }
         try {
-            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_BACKUP_SAVE)
         } catch (e: Exception) {
@@ -124,7 +127,6 @@ class SettingsActivity : Activity() {
             )
         }
         try {
-            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_BACKUP_RESTORE)
         } catch (e: Exception) {
@@ -136,7 +138,6 @@ class SettingsActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        MainActivity.markPickerReturn()
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         when (requestCode) {
@@ -199,7 +200,6 @@ class SettingsActivity : Activity() {
                     lastError = IllegalStateException("file is empty after write ($mode)")
                     continue
                 }
-                MainActivity.markPickerReturn()
                 Toast.makeText(
                     this,
                     getString(R.string.backup_saved) + " — " +
@@ -250,6 +250,7 @@ class SettingsActivity : Activity() {
                     }
                 }
                 NotesStore.save(this, byId.values.toList())
+                NotesWidget.updateAll(this)
                 ReminderScheduler.rescheduleAll(this)
                 Toast.makeText(
                     this,
@@ -259,6 +260,7 @@ class SettingsActivity : Activity() {
             },
             onNegative = {
                 NotesStore.save(this, imported)
+                NotesWidget.updateAll(this)
                 ReminderScheduler.rescheduleAll(this)
                 Toast.makeText(
                     this,
@@ -345,7 +347,6 @@ class SettingsActivity : Activity() {
             )
         }
         try {
-            MainActivity.markPickerReturn()
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_AUTO_BACKUP_PICK)
         } catch (e: Exception) {
