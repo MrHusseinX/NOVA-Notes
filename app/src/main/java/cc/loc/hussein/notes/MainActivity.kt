@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.Editable
@@ -54,6 +55,9 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.btnNewNote).setOnClickListener {
             openEditor(null)
+        }
+        findViewById<Button>(R.id.btnImport).setOnClickListener {
+            importFile()
         }
 
         listView.adapter = NotesAdapter()
@@ -118,6 +122,61 @@ class MainActivity : Activity() {
         val intent = Intent(this, LockActivity::class.java)
         intent.putExtra(LockActivity.EXTRA_MODE, mode)
         startActivity(intent)
+    }
+
+    /** Pick a .txt/.md file; it is arranged into text/code sections. */
+    private fun importFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("text/plain", "text/markdown", "text/x-markdown",
+                    "application/octet-stream")
+            )
+        }
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT)
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.import_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_IMPORT || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            var fileName = "Imported"
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) {
+                    cursor.getString(idx)?.let { fileName = it }
+                }
+            }
+            val text = contentResolver.openInputStream(uri)?.use { input ->
+                input.readBytes().toString(Charsets.UTF_8)
+            }.orEmpty()
+            if (text.isBlank()) {
+                Toast.makeText(this, R.string.import_empty, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val note = ImportParser.parse(fileName, text)
+            allNotes = NotesStore.load(this)
+            allNotes.add(0, note)
+            NotesStore.save(this, allNotes)
+            refreshList()
+            val textCount = note.blocks.count { it.type == "text" }
+            val codeCount = note.blocks.count { it.type == "code" }
+            Toast.makeText(
+                this,
+                getString(R.string.import_done, textCount, codeCount),
+                Toast.LENGTH_LONG
+            ).show()
+            openEditor(note.id)
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.import_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openEditor(noteId: String?) {
@@ -213,6 +272,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val LOCK_GRACE_MS = 5_000L
+        private const val REQUEST_IMPORT = 41
 
         var unlockedAt = 0L
         var backgroundedAt = 0L

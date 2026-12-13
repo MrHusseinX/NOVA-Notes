@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/editorRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
@@ -33,9 +34,33 @@
             android:textSize="13sp" />
 
         <Button
+            android:id="@+id/btnUndo"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:background="@drawable/btn_ghost"
+            android:contentDescription="@string/undo"
+            android:text="↩"
+            android:textAllCaps="false"
+            android:textColor="@color/text"
+            android:textSize="20sp" />
+
+        <Button
+            android:id="@+id/btnRedo"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/btn_ghost"
+            android:contentDescription="@string/redo"
+            android:text="↪"
+            android:textAllCaps="false"
+            android:textColor="@color/text"
+            android:textSize="20sp" />
+
+        <Button
             android:id="@+id/btnPin"
             android:layout_width="52dp"
             android:layout_height="52dp"
+            android:layout_marginStart="8dp"
             android:background="@drawable/btn_ghost"
             android:contentDescription="@string/pin"
             android:text="📌"
@@ -43,41 +68,101 @@
             android:textSize="18sp" />
     </LinearLayout>
 
-    <EditText
-        android:id="@+id/titleInput"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:background="@android:color/transparent"
-        android:hint="@string/title_hint"
-        android:inputType="textCapSentences"
-        android:maxLines="2"
-        android:textColor="@color/text"
-        android:textColorHint="@color/muted"
-        android:textSize="24sp"
-        android:textStyle="bold" />
-
-    <LinearLayout
-        android:id="@+id/linkChips"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="vertical" />
-
-    <EditText
-        android:id="@+id/bodyInput"
+    <ScrollView
+        android:id="@+id/editorScroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="16dp"
         android:layout_weight="1"
-        android:background="@android:color/transparent"
-        android:gravity="top|start"
-        android:hint="@string/body_hint"
-        android:inputType="textMultiLine|textCapSentences|textAutoCorrect"
-        android:lineSpacingMultiplier="1.3"
-        android:textColor="@color/text"
-        android:textColorHint="@color/muted"
-        android:textSize="16sp" />
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/card_bg"
+                android:orientation="vertical"
+                android:padding="20dp">
+
+                <EditText
+                    android:id="@+id/titleInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@android:color/transparent"
+                    android:hint="@string/title_hint"
+                    android:inputType="textCapSentences"
+                    android:maxLines="2"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted"
+                    android:textSize="25sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/linkChips"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/blocksContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnAddText"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="@drawable/btn_ghost"
+            android:text="@string/add_text_block"
+            android:textAllCaps="false"
+            android:textColor="@color/text"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnAddCode"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/btn_ghost"
+            android:text="@string/add_code_block"
+            android:textAllCaps="false"
+            android:textColor="@color/accent"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/glass_panel"
+        android:padding="8dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/formatBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -99,10 +184,10 @@
             android:layout_width="wrap_content"
             android:layout_height="48dp"
             android:background="@drawable/btn_ghost"
-            android:paddingStart="18dp"
-            android:paddingEnd="18dp"
             android:drawableStart="@drawable/ic_copy"
             android:drawablePadding="8dp"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/copy"
             android:textAllCaps="false"
             android:textColor="@color/text"
